@@ -1,0 +1,166 @@
+{
+  "_readme": "관심 종목 설정 파일입니다. GitHub 웹에서 이 파일을 직접 고치거나(연필 아이콘 → 수정 → Commit), 텔레그램에서 /add · /remove · /list 명령으로 바꿀 수 있습니다. 종목별로 끄려면 stocks[].enabled 를 false, 그룹 전체를 끄려면 groups.<그룹>.enabled 를 false 로 바꾸세요.",
+  "groups": {
+    "core": {
+      "label": "최우선 관심",
+      "enabled": true,
+      "stocks": [
+        {
+          "name": "삼성전자",
+          "code": "005930",
+          "enabled": true
+        },
+        {
+          "name": "SK하이닉스",
+          "code": "000660",
+          "enabled": true,
+          "aliases": ["SK하이닉스", "하이닉스"]
+        },
+        {
+          "name": "심텍",
+          "code": "222800",
+          "enabled": true,
+          "exclude_terms": ["심텍홀딩스"]
+        },
+        {
+          "name": "유니퀘스트",
+          "code": "077500",
+          "enabled": true
+        },
+        {
+          "name": "HD현대일렉트릭",
+          "code": "267260",
+          "enabled": true,
+          "aliases": ["HD현대일렉트릭", "현대일렉트릭"]
+        },
+        {
+          "name": "두산에너빌리티",
+          "code": "034020",
+          "enabled": true,
+          "aliases": ["두산에너빌리티", "두산에너빌"]
+        },
+        {
+          "name": "HD건설기계",
+          "code": "267270",
+          "enabled": true,
+          "aliases": ["HD건설기계", "현대건설기계"],
+          "note": "2026-01-01 HD현대인프라코어를 흡수합병하고 HD현대건설기계에서 HD건설기계로 사명 변경. 종목코드는 267270 그대로 유지."
+        },
+        {
+          "name": "현대건설",
+          "code": "000720",
+          "enabled": true,
+          "exclude_terms": ["현대건설기계"]
+        },
+        {
+          "name": "삼성E&A",
+          "code": "028050",
+          "enabled": true,
+          "aliases": ["삼성E&A", "삼성엔지니어링"]
+        }
+      ]
+    },
+    "sub_materials": {
+      "label": "메모리 소부장",
+      "enabled": true,
+      "stocks": [
+        {
+          "name": "원익IPS",
+          "code": "240810",
+          "enabled": true
+        },
+        {
+          "name": "유진테크",
+          "code": "084370",
+          "enabled": true
+        },
+        {
+          "name": "주성엔지니어링",
+          "code": "036930",
+          "enabled": true
+        },
+        {
+          "name": "피에스케이",
+          "code": "319660",
+          "enabled": true
+        },
+        {
+          "name": "HPSP",
+          "code": "403870",
+          "enabled": true
+        },
+        {
+          "name": "한미반도체",
+          "code": "042700",
+          "enabled": true
+        },
+        {
+          "name": "이오테크닉스",
+          "code": "039030",
+          "enabled": true
+        },
+        {
+          "name": "리노공업",
+          "code": "058470",
+          "enabled": true
+        },
+        {
+          "name": "테크윙",
+          "code": "089030",
+          "enabled": true
+        },
+        {
+          "name": "ISC",
+          "code": "095340",
+          "enabled": true
+        },
+        {
+          "name": "동진쎄미켐",
+          "code": "005290",
+          "enabled": true
+        },
+        {
+          "name": "솔브레인",
+          "code": "357780",
+          "enabled": true
+        },
+        {
+          "name": "하나머티리얼즈",
+          "code": "166090",
+          "enabled": true
+        },
+        {
+          "name": "티씨케이",
+          "code": "064760",
+          "enabled": true
+        },
+        {
+          "name": "원익QnC",
+          "code": "074600",
+          "enabled": true
+        },
+        {
+          "name": "디엔에프",
+          "code": "092070",
+          "enabled": true
+        }
+      ]
+    },
+    "custom": {
+      "label": "직접 추가",
+      "enabled": true,
+      "stocks": []
+    }
+  },
+  "settings": {
+    "max_stocks_per_run": 6,
+    "max_news_per_stock": 3,
+    "max_disclosures_per_stock": 5,
+    "news_lookback_hours": 24,
+    "disclosure_lookback_days": 2,
+    "include_routine_disclosures": false,
+    "news_enabled": true,
+    "disclosures_enabled": true,
+    "max_seen_items": 3000
+  }
+}
