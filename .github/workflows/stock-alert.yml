@@ -1,0 +1,82 @@
+name: 관심종목 공시·뉴스 텔레그램 알림
+
+on:
+  schedule:
+    # GitHub Actions 의 cron 은 UTC 기준입니다. KST = UTC + 9시간.
+    # 아래 3줄을 합치면 평일(월~금) KST 08:00 ~ 18:00 사이 매 30분 (하루 21회) 실행됩니다.
+    #
+    # 1) UTC 일~목 23:00, 23:30 = KST 월~금 08:00, 08:30
+    - cron: '0,30 23 * * 0-4'
+    # 2) UTC 월~금 00:00 ~ 08:30 (30분 간격) = KST 월~금 09:00 ~ 17:30
+    - cron: '0,30 0-8 * * 1-5'
+    # 3) UTC 월~금 09:00 = KST 월~금 18:00
+    - cron: '0 9 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      test_message:
+        description: '봇 연결 테스트 알림을 함께 보냅니다 (첫 설정 확인용)'
+        type: boolean
+        required: false
+        default: false
+      dry_run:
+        description: '텔레그램으로 보내지 않고 Actions 로그에만 출력합니다'
+        type: boolean
+        required: false
+        default: false
+
+# state/seen.json, portfolio.json, state/corp_codes.json 을 저장소에 커밋·푸시하기 위한 권한
+permissions:
+  contents: write
+
+# 이전 실행이 끝나기 전에 다음 실행이 겹치지 않게 함 (상태 파일 충돌 방지)
+concurrency:
+  group: stock-telegram-alert
+  cancel-in-progress: false
+
+jobs:
+  stock-alert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 저장소 체크아웃
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Python 3.12 설치
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: 의존성 설치
+        run: pip install -r requirements.txt
+
+      - name: 공시·뉴스 수집 및 텔레그램 알림 실행
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          # 선택: 저장소 Settings → Secrets and variables → Actions → Variables 에서 지정
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
+          TEST_MESSAGE: ${{ inputs.test_message || 'false' }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+        run: python main.py
+
+      - name: 변경된 state/portfolio 파일 커밋·푸시
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A -- portfolio.json state
+          if git diff --cached --quiet; then
+            echo "커밋할 변경 사항 없음"
+            exit 0
+          fi
+          git commit -m "chore(state): 관심종목 알림 상태 업데이트 [skip ci]"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
