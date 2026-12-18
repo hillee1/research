@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
+# -- coding: utf-8 --
 """
 관심 종목 공시·뉴스 텔레그램 알림 봇 (GitHub Actions용)
 
 흐름
-1) 텔레그램 getUpdates 로 본인이 보낸 /list, /add, /remove 명령을 처리해 portfolio.json 에 반영
-2) DART OpenAPI 로 관심 종목의 최근 공시 수집 (corpCode.xml 자동 매핑 + 캐시)
-3) Google News RSS 로 관심 종목의 최근 기사 수집
-4) 새 항목(미발송)만 골라 Gemini 또는 OpenAI API 로 주가 시사점 분석
-5) 텔레그램 sendMessage 로 전송 (4096자 초과 시 분할, 일반 텍스트라 HTML 파싱 오류 없음)
-6) state/seen.json 에 처리 상태 저장 (워크플로우가 자동 커밋)
+
+1)	텔레그램 getUpdates 로 본인이 보낸 /list, /add, /remove 명령을 처리해 portfolio.json 에 반영
+2)	DART OpenAPI 로 관심 종목의 최근 공시 수집 (corpCode.xml 자동 매핑 + 캐시, 제출인·비고 포함)
+3)	Google News RSS 로 관심 종목의 최근 기사 수집 (요약문 스니펫 추출)
+4)	새 항목(미발송)만 골라 Gemini 또는 OpenAI API 로 ① 공시·뉴스 요약 ② 주가 인사이트 생성
+5)	텔레그램 sendMessage 로 전송 (HTML + 짧은 하이퍼링크, 4096자 초과 시 종목 블록 단위 분할)
+6)	state/seen.json 에 처리 상태 저장 (워크플로우가 자동 커밋)
+
+Gemini 모델
+- 2026-12 기준 무료 티어에서 쓸 수 있는 Flash 계열을 기본 후보로 두고 순서대로 시도
+- 후보가 모두 실패하면 ListModels(GET /v1beta/models)로 지금 사용 가능한 모델을 조회해
+  generateContent 를 지원하는 최신 flash 계열을 동적으로 찾아 다시 시도 (모델명이 또 바뀌어도 멈추지 않음)
 
 환경변수
 - TELEGRAM_BOT_TOKEN (필수)
@@ -19,7 +25,7 @@
 - 선택: GEMINI_MODEL, OPENAI_MODEL, TEST_MESSAGE=true, DRY_RUN=true
 """
 
-from __future__ import annotations
+from future import annotations
 
 import hashlib
 import html
@@ -40,7 +46,7 @@ from typing import Any
 
 import requests
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(file).resolve().parent
 PORTFOLIO_PATH = BASE_DIR / "portfolio.json"
 STATE_DIR = BASE_DIR / "state"
 SEEN_PATH = STATE_DIR / "seen.json"
@@ -51,13 +57,52 @@ UTC = timezone.utc
 
 HTTP_TIMEOUT = 20
 AI_TIMEOUT = 90
-USER_AGENT = "Mozilla/5.0 (compatible; StockAlertBot/1.0)"
+USER_AGENT = "Mozilla/5.0 (compatible; StockAlertBot/1.1)"
 
 DART_LIST_URL = "https://opendart.fss.or.kr/api/list.json"
 DART_CORPCODE_URL = "https://opendart.fss.or.kr/api/corpCode.xml"
 DART_VIEW_URL = "https://dart.fss.or.kr/dsaf001/main.do?rcpNo={rcept_no}"
 GOOGLE_NEWS_RSS_URL = "https://news.google.com/rss/search"
 NAVER_STOCK_API = "https://m.stock.naver.com/api/stock/{code}/basic"
+
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+
+# 텔레그램 메시지 한도(4096자)에서 여유를 둔 실제 분할 기준
+TELEGRAM_SPLIT_LIMIT = 4000
+# 분할 시 각 메시지 끝에 붙는 " (1/3)" 자리
+CHUNK_SUFFIX_RESERVE = 12
+
+# AI 출력 토큰 한도 (Gemini 3·4 계열은 thinking 토큰도 출력에 포함되므로 넉넉히)
+AI_MAX_OUTPUT_TOKENS = 8192
+# 모델을 여러 개 시도할 때 전체에 쓰는 시간 한도(초). Actions 작업 시간(10분)을 넘기지 않게 함.
+AI_TOTAL_BUDGET = 300
+
+# 마지막으로 응답에 성공한 Gemini 모델 (state/seen.json 에 저장해 다음 실행에서 먼저 시도)
+GEMINI_STATE: dict[str, str] = {"remembered": "", "used": ""}
+
+SEPARATOR = "━━━━━━━━━━━━━━"
+
+# 2026-12-17 기준, Google AI Studio 무료 티어에서 쓸 수 있는 Flash 계열 모델을 앞쪽에 둔다.
+# (gemini-2.0-flash / gemini-2.5-flash / gemini-2.5-pro 는 2026-10-20 서비스 종료)
+# 모두 실패하면 ListModels 로 자동 탐색하므로 이 목록이 낡아도 봇은 계속 동작한다.
+DEFAULT_GEMINI_MODELS = [
+    "gemini-3.8-flash",       # 최신 Flash (무료 티어 제공)
+    "gemini-4-hydrogen",      # Gemini 4 계열 중 무료 티어 제공 모델
+    "gemini-3.5-flash-lite",  # 빠르고 저렴한 Flash-Lite
+    "gemini-3.6-flash",
+    "gemini-3.1-flash-lite",
+]
+
+# 동적 탐색에서 제외할 모델 이름 토큰 (이미지·음성·영상·임베딩·특수 목적 모델)
+GEMINI_MODEL_EXCLUDE_TOKENS = {
+    "pro", "tts", "image", "audio", "live", "transcribe", "embedding", "embed",
+    "nano", "banana", "omni", "genie", "lyria", "veo", "imagen", "robotics",
+    "computer", "dialog", "medlm", "learnlm", "guard", "decision", "exp",
+    "experimental", "thinking", "research", "aqa", "vision",
+}
+
+# 동적 탐색 시 한 번에 시도할 최대 모델 수 (무료 한도 보호)
+MAX_DYNAMIC_MODEL_ATTEMPTS = 8
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "max_stocks_per_run": 6,
@@ -87,7 +132,6 @@ ROUTINE_DISCLOSURE_PATTERNS = [
     "지속가능경영보고서",
 ]
 
-
 # ---------------------------------------------------------------------------
 # 공통 유틸
 # ---------------------------------------------------------------------------
@@ -96,13 +140,11 @@ def log(message: str) -> None:
     stamp = datetime.now(KST).strftime("%Y-%m-%d %H:%M:%S")
     print(f"[{stamp} KST] {message}", flush=True)
 
-
 def env_flag(name: str, default: bool = False) -> bool:
     value = os.environ.get(name)
     if value is None or value.strip() == "":
         return default
     return value.strip().lower() in ("1", "true", "yes", "y", "on")
-
 
 def load_json(path: Path, default: Any) -> Any:
     try:
@@ -114,7 +156,6 @@ def load_json(path: Path, default: Any) -> Any:
         log(f"JSON 읽기 실패({path.name}): {exc}")
         return json.loads(json.dumps(default))
 
-
 def save_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -123,12 +164,24 @@ def save_json(path: Path, data: Any) -> None:
         f.write("\n")
     tmp.replace(path)
 
-
 def clean_text(value: Any) -> str:
     text = html.unescape(str(value or ""))
     text = text.replace("\xa0", " ")
     return re.sub(r"\s+", " ", text).strip()
 
+def esc(value: Any) -> str:
+    """텔레그램 HTML 모드용 본문 이스케이프 (태그로 해석될 문자 차단)."""
+    return html.escape(str(value if value is not None else ""), quote=False)
+
+def esc_attr(value: Any) -> str:
+    """HTML 속성(href)용 이스케이프."""
+    return html.escape(str(value if value is not None else ""), quote=True)
+
+def truncate_text(text: str, limit: int) -> str:
+    text = str(text or "")
+    if limit <= 1 or len(text) <= limit:
+        return text
+    return text[: max(1, limit - 1)] + "…"
 
 def parse_iso(value: Any) -> datetime | None:
     if not value or not isinstance(value, str):
@@ -141,7 +194,6 @@ def parse_iso(value: Any) -> datetime | None:
     except Exception:
         return None
 
-
 def parse_pubdate(value: Any) -> datetime | None:
     if not value:
         return None
@@ -153,10 +205,8 @@ def parse_pubdate(value: Any) -> datetime | None:
     except Exception:
         return None
 
-
 def fmt_kst(dt: datetime, pattern: str = "%m/%d %H:%M") -> str:
     return dt.astimezone(KST).strftime(pattern)
-
 
 def fmt_dart_date(value: Any) -> str:
     s = str(value or "").strip()
@@ -164,10 +214,8 @@ def fmt_dart_date(value: Any) -> str:
         return f"{s[4:6]}/{s[6:8]}"
     return s
 
-
 def normalize_name(value: str) -> str:
     return re.sub(r"\s+", "", str(value or "")).lower()
-
 
 def cap_list(items: list[str], max_items: int) -> list[str]:
     """중복 제거(순서 유지) 후 오래된 항목부터 잘라 최대 개수 유지."""
@@ -181,7 +229,6 @@ def cap_list(items: list[str], max_items: int) -> list[str]:
     if max_items > 0 and len(out) > max_items:
         out = out[-max_items:]
     return out
-
 
 # ---------------------------------------------------------------------------
 # portfolio.json
@@ -211,13 +258,11 @@ def load_portfolio() -> dict[str, Any]:
     data["settings"] = settings
     return data
 
-
 def iter_all_stocks(portfolio: dict[str, Any]):
     for group_name, group in portfolio["groups"].items():
         for stock in group.get("stocks", []):
             if isinstance(stock, dict) and stock.get("code"):
                 yield group_name, group, stock
-
 
 def iter_enabled_stocks(portfolio: dict[str, Any]):
     used_codes: set[str] = set()
@@ -232,10 +277,8 @@ def iter_enabled_stocks(portfolio: dict[str, Any]):
         used_codes.add(code)
         yield group_name, group, stock
 
-
 def count_stocks(group: dict[str, Any]) -> int:
     return sum(1 for s in group.get("stocks", []) if isinstance(s, dict) and s.get("code"))
-
 
 def fetch_official_name(code: str) -> tuple[str | None, str]:
     """네이버 금융 공개 API 로 종목명 확인. 반환: (이름, 상태 ok|not_found|error)."""
@@ -258,7 +301,6 @@ def fetch_official_name(code: str) -> tuple[str | None, str]:
         log(f"종목명 확인 실패({code}): {exc}")
         return None, "error"
 
-
 # ---------------------------------------------------------------------------
 # 텔레그램
 # ---------------------------------------------------------------------------
@@ -275,6 +317,8 @@ HELP_TEXT = (
     "명령은 봇이 다음에 실행될 때(평일 30분 주기, 최대 30분 내) portfolio.json 에 반영됩니다."
 )
 
+# 메시지 한 줄: (HTML 렌더, 일반 텍스트 렌더)
+Line = tuple[str, str]
 
 def _split_by_lines(text: str, limit: int) -> list[str]:
     chunks: list[str] = []
@@ -295,19 +339,19 @@ def _split_by_lines(text: str, limit: int) -> list[str]:
         chunks.append(current)
     return chunks
 
-
-def split_message(text: str, limit: int = 4000) -> list[str]:
-    """텔레그램 4096자 제한에 맞춰 분할. 종목 블록(━━━ 구분선) 경계를 우선 유지."""
+def split_message(text: str, limit: int = TELEGRAM_SPLIT_LIMIT) -> list[str]:
+    """일반 텍스트 분할 (명령 답장·테스트 알림용). 종목 블록 경계를 우선 유지."""
+    limit = max(200, limit - CHUNK_SUFFIX_RESERVE)
     text = text.strip()
     if not text:
         return []
     if len(text) <= limit:
         return [text]
-    separator = "\n━━━━━━━━━━━━━━\n"
+    separator = "\n" + SEPARATOR + "\n"
     chunks: list[str] = []
     current = ""
     for index, block in enumerate(text.split(separator)):
-        piece = block if index == 0 else "━━━━━━━━━━━━━━\n" + block
+        piece = block if index == 0 else SEPARATOR + "\n" + block
         if len(piece) > limit:
             if current:
                 chunks.append(current)
@@ -327,13 +371,71 @@ def split_message(text: str, limit: int = 4000) -> list[str]:
         chunks = [f"{c}\n— ({i + 1}/{total})" for i, c in enumerate(chunks)]
     return chunks
 
+def pack_blocks(blocks: list[list[Line]], limit: int = TELEGRAM_SPLIT_LIMIT) -> list[list[Line]]:
+    """HTML 블록 목록을 텔레그램 길이 한도에 맞춰 나눈다.
+
+    - 종목 블록 경계를 우선 유지하고, 한 줄은 통째로 유지하므로 HTML 태그가 잘리지 않는다.
+    - 한 블록이 한도를 넘으면 그 블록만 줄 단위로 나눈다.
+    """
+    usable = max(200, limit - CHUNK_SUFFIX_RESERVE)
+    chunks: list[list[Line]] = []
+    current: list[Line] = []
+    current_len = 0
+
+    def flush() -> None:
+        nonlocal current, current_len
+        if current:
+            chunks.append(current)
+            current = []
+            current_len = 0
+
+    for block in blocks:
+        block_len = sum(len(h) + 1 for h, _p in block)
+        if block_len <= usable:
+            if current_len + block_len > usable:
+                flush()
+            current.extend(block)
+            current_len += block_len
+            continue
+
+        flush()
+        for html_line, plain_line in block:
+            if len(html_line) + 1 > usable:
+                # 비정상적으로 긴 줄: 링크를 포기하고 안전하게 잘라 쓴다.
+                safe_plain = truncate_text(plain_line, usable - 4)
+                html_line, plain_line = esc(safe_plain), safe_plain
+            line_len = len(html_line) + 1
+            if current_len + line_len > usable:
+                flush()
+            current.append((html_line, plain_line))
+            current_len += line_len
+    flush()
+    return chunks
+
+def is_html_parse_error(description: str) -> bool:
+    low = str(description or "").lower()
+    if "parse" not in low and "entit" not in low and "tag" not in low:
+        return False
+    return any(
+        key in low
+        for key in (
+            "can't parse entities",
+            "cant parse entities",
+            "parse entities",
+            "unsupported start tag",
+            "can't find end tag",
+            "unexpected end tag",
+            "entity",
+        )
+    )
 
 class Telegram:
-    def __init__(self, token: str, chat_id: str, dry_run: bool = False):
+    def init(self, token: str, chat_id: str, dry_run: bool = False):
         self.token = token
         self.chat_id = chat_id
         self.dry_run = dry_run
         self.base = f"https://api.telegram.org/bot{token}"
+        self.html_supported = True
 
     def get_updates(self, offset: int) -> list[dict[str, Any]]:
         params = {
@@ -351,34 +453,13 @@ class Telegram:
             raise RuntimeError(f"HTTP {r.status_code} {data.get('description') or r.text[:200]}")
         return data.get("result") or []
 
-    def send_text(self, text: str) -> bool:
-        chunks = split_message(text)
-        if not chunks:
-            return True
-        if self.dry_run:
-            for i, chunk in enumerate(chunks):
-                print(
-                    f"\n----- [DRY RUN] 텔레그램 메시지 {i + 1}/{len(chunks)} -----\n"
-                    f"{chunk}\n----- end -----",
-                    flush=True,
-                )
-            return True
-        all_ok = True
-        for chunk in chunks:
-            ok = self._send_chunk(chunk)
-            all_ok = all_ok and ok
-            if not ok:
-                break
-            time.sleep(0.3)
-        return all_ok
+    def _print_dry_run(self, text: str, index: int, total: int) -> None:
+        print(
+            f"\n----- [DRY RUN] 텔레그램 메시지 {index}/{total} -----\n{text}\n----- end -----",
+            flush=True,
+        )
 
-    def _send_chunk(self, text: str) -> bool:
-        # parse_mode 를 쓰지 않아 HTML/특수문자 파싱 오류가 없음
-        payload = {
-            "chat_id": self.chat_id,
-            "text": text,
-            "disable_web_page_preview": True,
-        }
+    def _post(self, payload: dict[str, Any]) -> tuple[bool, str]:
         for _attempt in range(3):
             try:
                 r = requests.post(f"{self.base}/sendMessage", json=payload, timeout=30)
@@ -391,8 +472,8 @@ class Telegram:
             except Exception:
                 data = {}
             if r.ok and data.get("ok"):
-                return True
-            description = data.get("description") or r.text[:200]
+                return True, ""
+            description = str(data.get("description") or r.text[:200])
             if r.status_code == 429:
                 retry_after = int((data.get("parameters") or {}).get("retry_after", 3))
                 log(f"텔레그램 rate limit — {retry_after}초 후 재시도")
@@ -402,9 +483,72 @@ class Telegram:
             if r.status_code >= 500:
                 time.sleep(2)
                 continue
-            return False
-        return False
+            return False, description
+        return False, "재시도 한도 초과"
 
+    def send_plain(self, text: str) -> bool:
+        """parse_mode 없이 전송 (명령 답장·시작/테스트 알림)."""
+        chunks = split_message(text)
+        if not chunks:
+            return True
+        if self.dry_run:
+            for i, chunk in enumerate(chunks):
+                self._print_dry_run(chunk, i + 1, len(chunks))
+            return True
+        all_ok = True
+        for chunk in chunks:
+            ok, _desc = self._post(
+                {"chat_id": self.chat_id, "text": chunk, "disable_web_page_preview": True}
+            )
+            if not ok:
+                all_ok = False
+                break
+            time.sleep(0.3)
+        return all_ok
+
+    def send_rich(self, chunks: list[list[Line]]) -> bool:
+        """HTML 모드로 전송. HTML 파싱 오류가 나면 그 메시지부터 일반 텍스트로 자동 폴백."""
+        if not chunks:
+            return True
+        total = len(chunks)
+        if self.dry_run:
+            for i, chunk in enumerate(chunks):
+                suffix = f" ({i + 1}/{total})" if total > 1 else ""
+                text = "\n".join(plain for _html_line, plain in chunk) + suffix
+                self._print_dry_run(text, i + 1, total)
+            return True
+
+        all_ok = True
+        for i, chunk in enumerate(chunks):
+            suffix = f" ({i + 1}/{total})" if total > 1 else ""
+            html_text = "\n".join(html_line for html_line, _plain in chunk) + suffix
+            plain_text = "\n".join(plain for _html_line, plain in chunk) + suffix
+
+            payload, ok, desc = None, False, ""
+            if self.html_supported:
+                payload = {
+                    "chat_id": self.chat_id,
+                    "text": html_text,
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                }
+                ok, desc = self._post(payload)
+                if not ok and is_html_parse_error(desc):
+                    log("HTML 파싱 오류 — 이 메시지부터 일반 텍스트로 전환합니다.")
+                    self.html_supported = False
+                    ok = False
+                elif not ok:
+                    all_ok = False
+                    break
+            if not ok:
+                ok, _d = self._post(
+                    {"chat_id": self.chat_id, "text": plain_text, "disable_web_page_preview": True}
+                )
+            if not ok:
+                all_ok = False
+                break
+            time.sleep(0.3)
+        return all_ok
 
 def build_list_text(portfolio: dict[str, Any]) -> str:
     lines = [f"📋 관심 종목 목록 (총 {sum(count_stocks(g) for g in portfolio['groups'].values())}종목)"]
@@ -421,7 +565,6 @@ def build_list_text(portfolio: dict[str, Any]) -> str:
     lines.append("")
     lines.append("✅ 켜짐 · ⬜ 꺼짐")
     return "\n".join(lines)
-
 
 def handle_command(text: str, portfolio: dict[str, Any]) -> tuple[str, bool]:
     """텔레그램 명령 처리. 반환: (답장 텍스트, portfolio 변경 여부)."""
@@ -497,7 +640,6 @@ def handle_command(text: str, portfolio: dict[str, Any]) -> tuple[str, bool]:
 
     return f"알 수 없는 명령어예요: {cmd}\n\n{HELP_TEXT}", False
 
-
 def process_telegram_commands(portfolio: dict[str, Any], seen: dict[str, Any], tg: Telegram) -> tuple[bool, bool]:
     """getUpdates 로 받은 명령 처리. (portfolio_changed, seen_changed) 반환."""
     portfolio_changed = False
@@ -530,7 +672,7 @@ def process_telegram_commands(portfolio: dict[str, Any], seen: dict[str, Any], t
             if changed:
                 portfolio_changed = True
             if reply:
-                tg.send_text(reply)
+                tg.send_plain(reply)
         if len(updates) < 100:
             break
     if portfolio_changed:
@@ -539,7 +681,6 @@ def process_telegram_commands(portfolio: dict[str, Any], seen: dict[str, Any], t
     if seen_changed:
         save_json(SEEN_PATH, seen)
     return portfolio_changed, seen_changed
-
 
 # ---------------------------------------------------------------------------
 # DART 공시
@@ -560,7 +701,6 @@ def parse_dart_error(content: bytes) -> str:
         return f"{data.get('status', '')} {data.get('message', '')}".strip()
     except Exception:
         return text[:200]
-
 
 def download_corp_codes(api_key: str, wanted_codes: set[str]) -> dict[str, dict[str, str]]:
     """corpCode.xml(ZIP)을 받아 wanted_codes 에 해당하는 stock_code → corp_code 매핑 반환."""
@@ -588,7 +728,6 @@ def download_corp_codes(api_key: str, wanted_codes: set[str]) -> dict[str, dict[
                 elem.clear()
     return result
 
-
 def ensure_corp_codes(enabled_stocks: list[tuple[str, dict[str, Any], dict[str, Any]]], api_key: str) -> dict[str, dict[str, str]]:
     cache = load_json(CORP_CACHE_PATH, {})
     if not isinstance(cache, dict):
@@ -605,10 +744,8 @@ def ensure_corp_codes(enabled_stocks: list[tuple[str, dict[str, Any], dict[str, 
             log(f"corp_code 매핑을 찾지 못한 종목코드: {', '.join(failed)}")
     return cache
 
-
 def is_routine_disclosure(report_name: str) -> bool:
     return any(pattern in report_name for pattern in ROUTINE_DISCLOSURE_PATTERNS)
-
 
 def fetch_dart_list(api_key: str, corp_code: str, bgn_de: str, end_de: str) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
@@ -647,7 +784,6 @@ def fetch_dart_list(api_key: str, corp_code: str, bgn_de: str, end_de: str) -> l
             break
         time.sleep(0.05)
     return rows
-
 
 def fetch_disclosures(
     api_key: str,
@@ -692,12 +828,14 @@ def fetch_disclosures(
                     "rcept_no": rcept_no,
                     "report_nm": report_name,
                     "rcept_dt": str(row.get("rcept_dt") or "").strip(),
+                    "flr_nm": clean_text(row.get("flr_nm")),   # 제출인
+                    "rm": clean_text(row.get("rm")),           # 비고
+                    "corp_cls": clean_text(row.get("corp_cls")),
                     "url": DART_VIEW_URL.format(rcept_no=rcept_no),
                 }
             )
         by_code[code] = kept
     return by_code, errors
-
 
 # ---------------------------------------------------------------------------
 # Google News RSS
@@ -714,7 +852,7 @@ def title_matches(terms: list[str], excludes: list[str], title: str) -> bool:
         tl = term.lower().strip()
         if not tl:
             continue
-        if re.fullmatch(r"[a-z0-9&.\- ]+", tl):
+        if re.fullmatch(r"[a-z0-9&.- ]+", tl):
             # ISC, HPSP 처럼 영문 약어는 단어 경계까지 확인
             if re.search(r"(?<![a-z0-9])" + re.escape(tl) + r"(?![a-z0-9])", t):
                 return True
@@ -722,11 +860,32 @@ def title_matches(terms: list[str], excludes: list[str], title: str) -> bool:
             return True
     return False
 
+def extract_news_snippet(description: Any, title: str, source: str) -> str:
+    """RSS <description> 의 HTML 을 걷어내고 본문 요약문만 남긴다.
+
+    Google News RSS 는 보통 제목 링크와 언론사 이름만 담아 오므로, 그 경우 빈 문자열이 된다.
+    다른 RSS(요약문을 주는 피드)로 바꿔도 그대로 쓸 수 있게 남겨 둔다.
+    """
+    raw = str(description or "").strip()
+    if not raw:
+        return ""
+    text = re.sub(r"(?i)<br\s*/?>", "\n", raw)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(text)
+    text = re.sub(r"https?://\S+", " ", text)
+    text = clean_text(text)
+    for noise in (title, source):
+        noise = clean_text(noise)
+        if noise:
+            text = text.replace(noise, " ")
+    text = clean_text(text)
+    if len(re.sub(r"[^0-9A-Za-z가-힣]", "", text)) < 10:
+        return ""
+    return truncate_text(text, 240)
 
 def news_hash(code: str, title: str) -> str:
     raw = f"{code}|{normalize_name(title)}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
-
 
 def fetch_news_for_stock(stock: dict[str, Any], settings: dict[str, Any], now_utc: datetime) -> list[dict[str, Any]]:
     name = str(stock["name"]).strip()
@@ -736,14 +895,24 @@ def fetch_news_for_stock(stock: dict[str, Any], settings: dict[str, Any], now_ut
     days = max(1, math.ceil(lookback_hours / 24))
     query = f'"{name}" when:{days}d'
 
-    r = requests.get(
-        GOOGLE_NEWS_RSS_URL,
-        params={"q": query, "hl": "ko", "gl": "KR", "ceid": "KR:ko"},
-        headers={"User-Agent": USER_AGENT},
-        timeout=HTTP_TIMEOUT,
-    )
-    if r.status_code != 200:
-        raise RuntimeError(f"HTTP {r.status_code}")
+    r = None
+    for attempt in range(3):
+        r = requests.get(
+            GOOGLE_NEWS_RSS_URL,
+            params={"q": query, "hl": "ko", "gl": "KR", "ceid": "KR:ko"},
+            headers={"User-Agent": USER_AGENT},
+            timeout=HTTP_TIMEOUT,
+        )
+        if r.status_code == 200:
+            break
+        if r.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+            wait = 1.5 * (attempt + 1)
+            log(f"뉴스 RSS HTTP {r.status_code}({name}) — {wait:.1f}초 후 재시도")
+            time.sleep(wait)
+            continue
+        break
+    if r is None or r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code if r is not None else '없음'}")
     root = ET.fromstring(r.content)
 
     results: list[dict[str, Any]] = []
@@ -778,11 +947,11 @@ def fetch_news_for_stock(stock: dict[str, Any], settings: dict[str, Any], now_ut
                 "link": link,
                 "pub": pub,
                 "hash": digest,
+                "snippet": extract_news_snippet(item.findtext("description"), title, source),
             }
         )
     results.sort(key=lambda x: x["pub"], reverse=True)
     return results
-
 
 def fetch_all_news(
     enabled_stocks: list[tuple[str, dict[str, Any], dict[str, Any]]],
@@ -807,10 +976,17 @@ def fetch_all_news(
                 log(f"뉴스 조회 실패({stock.get('name', code)}): {exc}")
     return by_code, errors
 
-
 # ---------------------------------------------------------------------------
 # AI 분석 (Gemini / OpenAI)
 # ---------------------------------------------------------------------------
+
+class GeminiError(RuntimeError):
+    """Gemini 호출 실패. fatal=True 면 다른 모델을 시도해도 결과가 같다(키/권한 문제)."""
+
+    def init(self, message: str, status: int | None = None, fatal: bool = False):
+        super().init(message)
+        self.status = status
+        self.fatal = fatal
 
 def get_ai_provider() -> str | None:
     if os.environ.get("GEMINI_API_KEY", "").strip():
@@ -819,49 +995,220 @@ def get_ai_provider() -> str | None:
         return "openai"
     return None
 
+def gemini_api_error(r: requests.Response) -> str:
+    try:
+        data = r.json()
+        err = data.get("error") or {}
+        status = str(err.get("status") or "")
+        message = str(err.get("message") or "")
+        detail = " ".join(part for part in (status, message) if part)
+        if detail:
+            return detail.strip()
+    except Exception:
+        pass
+    return r.text[:200]
 
-def call_gemini(prompt: str) -> str:
-    key = os.environ["GEMINI_API_KEY"].strip()
-    models: list[str] = []
-    for model in [os.environ.get("GEMINI_MODEL", "").strip(), "gemini-2.5-flash", "gemini-2.0-flash"]:
-        if model and model not in models:
-            models.append(model)
-    last_error: Exception | None = None
+def _is_fatal_gemini_error(description: str) -> bool:
+    low = description.lower()
+    if "api_key_invalid" in low or "api key expired" in low:
+        return True
+    return "api key" in low and ("not valid" in low or "invalid" in low or "expired" in low)
+
+def model_tokens(model_name: str) -> list[str]:
+    return [tok for tok in re.split(r"[-.]", model_name.lower()) if tok]
+
+def _version_tuple(model_name: str) -> tuple[int, int, int]:
+    nums = [int(n) for n in re.findall(r"\d+", model_name)][:3]
+    while len(nums) < 3:
+        nums.append(0)
+    return (nums[0], nums[1], nums[2])
+
+def rank_gemini_models(models: list[dict[str, Any]]) -> list[str]:
+    """ListModels 응답에서 '지금 호출 가능한 일반 텍스트 모델'을 우선순위대로 정렬.
+
+    우선순위: flash 계열 → 최신 버전 → (같은 버전이면) lite 보다 일반 flash → preview 뒤로.
+    """
+    scored: list[tuple[tuple[Any, ...], str]] = []
     for model in models:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        body = {
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.3},
-        }
-        try:
-            r = requests.post(url, params={"key": key}, json=body, timeout=AI_TIMEOUT)
-        except Exception as exc:
-            last_error = exc
+        if not isinstance(model, dict):
             continue
-        if r.status_code == 404:
-            last_error = RuntimeError(f"모델 {model} 없음(404)")
+        name = str(model.get("name") or "").strip()
+        if not name:
             continue
+        short = name.split("/", 1)[1] if "/" in name else name
+        methods = model.get("supportedGenerationMethods") or []
+        if "generateContent" not in methods:
+            continue
+        tokens = _model_tokens(short)
+        if any(tok in GEMINI_MODEL_EXCLUDE_TOKENS for tok in tokens):
+            continue
+        is_flash = 1 if "flash" in tokens else 0
+        is_lite = 1 if "lite" in tokens else 0
+        is_preview = 1 if ("preview" in tokens or "latest" in tokens) else 0
+        version = _version_tuple(short)
+        key = (-is_flash, tuple(-v for v in version), is_lite, is_preview, short.lower())
+        scored.append((key, short))
+    scored.sort(key=lambda item: item[0])
+    ranked: list[str] = []
+    for _key, short in scored:
+        if short not in ranked:
+            ranked.append(short)
+    return ranked
+
+def list_gemini_models(key: str) -> list[dict[str, Any]]:
+    """GET /v1beta/models — 지금 이 키로 쓸 수 있는 모델 목록."""
+    models: list[dict[str, Any]] = []
+    page_token = ""
+    for _page in range(3):
+        params: dict[str, Any] = {"key": key, "pageSize": 1000}
+        if page_token:
+            params["pageToken"] = page_token
+        r = requests.get(f"{GEMINI_API_BASE}/models", params=params, timeout=HTTP_TIMEOUT)
         if r.status_code >= 400:
-            last_error = RuntimeError(f"Gemini HTTP {r.status_code}: {r.text[:200]}")
-            if r.status_code in (400, 401, 403):
-                break
-            if r.status_code in (429, 500, 503):
-                time.sleep(2)
-                continue
-            break
+            description = gemini_api_error(r)
+            raise GeminiError(
+                f"HTTP {r.status_code} {description}",
+                status=r.status_code,
+                fatal=_is_fatal_gemini_error(description),
+            )
         try:
             data = r.json()
-            candidates = data.get("candidates") or []
-            parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
-            text = "".join(str(p.get("text", "")) for p in parts).strip()
         except Exception as exc:
-            last_error = exc
-            text = ""
+            raise GeminiError(f"ListModels 응답 해석 실패: {exc}")
+        batch = data.get("models") or []
+        models.extend(m for m in batch if isinstance(m, dict))
+        page_token = str(data.get("nextPageToken") or "")
+        if not page_token:
+            break
+    return models
+
+def _extract_gemini_text(data: dict[str, Any]) -> tuple[str, str]:
+    """응답에서 (본문 텍스트, finishReason) 추출. thinking 파트는 제외."""
+    candidates = data.get("candidates") or []
+    if not candidates:
+        feedback = data.get("promptFeedback") or {}
+        block = str(feedback.get("blockReason") or "")
+        if block:
+            raise GeminiError(f"프롬프트가 차단되었습니다({block})")
+        raise GeminiError("응답 후보가 없습니다")
+    candidate = candidates[0] if isinstance(candidates[0], dict) else {}
+    parts = (candidate.get("content") or {}).get("parts") or []
+    text = "".join(
+        str(part.get("text") or "")
+        for part in parts
+        if isinstance(part, dict) and not part.get("thought")
+    ).strip()
+    finish = str(candidate.get("finishReason") or "")
+    return text, finish
+
+def _gemini_generate(key: str, model: str, prompt: str, max_output_tokens: int = AI_MAX_OUTPUT_TOKENS) -> str:
+    last_error = "빈 응답"
+    for tokens in (max_output_tokens, max_output_tokens * 3):
+        body = {
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.3, "maxOutputTokens": tokens},
+        }
+        r = requests.post(
+            f"{GEMINI_API_BASE}/models/{model}:generateContent",
+            params={"key": key},
+            json=body,
+            timeout=AI_TIMEOUT,
+        )
+        if r.status_code >= 400:
+            description = gemini_api_error(r)
+            raise GeminiError(
+                f"HTTP {r.status_code} {description}",
+                status=r.status_code,
+                fatal=_is_fatal_gemini_error(description),
+            )
+        try:
+            data = r.json()
+        except Exception as exc:
+            raise GeminiError(f"응답 해석 실패: {exc}")
+        text, finish = _extract_gemini_text(data)
         if text:
             return text
-        last_error = RuntimeError("Gemini 응답이 비어 있습니다")
-    raise RuntimeError(str(last_error or "Gemini 호출 실패"))
+        last_error = f"빈 응답(finishReason={finish or '없음'})"
+        if finish != "MAX_TOKENS":
+            break
+        # thinking 토큰이 출력 한도를 다 쓴 경우: 한도를 늘려 한 번 더 시도
+        time.sleep(1)
+    raise GeminiError(last_error)
 
+def call_gemini(prompt: str) -> str:
+    """기본 후보 → (모두 실패 시) ListModels 동적 탐색 순으로 Gemini 를 호출한다."""
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("GEMINI_API_KEY 가 없습니다")
+
+    preferred: list[str] = []
+    for model in [
+        os.environ.get("GEMINI_MODEL", "").strip(),
+        GEMINI_STATE.get("remembered", "").strip(),
+        *DEFAULT_GEMINI_MODELS,
+    ]:
+        if model and model not in preferred:
+            preferred.append(model)
+
+    errors: list[str] = []
+    tried: set[str] = set()
+    deadline = time.monotonic() + AI_TOTAL_BUDGET
+
+    def try_models(models: list[str]) -> str | None:
+        for model in models:
+            model = str(model or "").strip()
+            if not model or model in tried:
+                continue
+            if time.monotonic() > deadline:
+                errors.append("시간 한도 초과 — 남은 모델 시도를 중단했습니다")
+                log("AI 호출 시간 한도 초과 — 남은 모델 시도를 중단합니다.")
+                return None
+            tried.add(model)
+            try:
+                text = _gemini_generate(key, model, prompt)
+            except GeminiError as exc:
+                errors.append(f"{model}: {exc}")
+                log(f"Gemini '{model}' 실패 — {exc}")
+                if exc.fatal:
+                    raise RuntimeError(f"Gemini 키/권한 오류: {exc}") from exc
+                continue
+            except Exception as exc:  # 네트워크 오류 등
+                errors.append(f"{model}: {exc}")
+                log(f"Gemini '{model}' 호출 예외 — {exc}")
+                continue
+            log(f"Gemini 모델 사용: {model}")
+            GEMINI_STATE["used"] = model
+            return text
+        return None
+
+    text = try_models(preferred)
+    if text:
+        return text
+
+    log("기본 후보 모델이 모두 실패 — ListModels 로 지금 쓸 수 있는 모델을 자동 탐색합니다.")
+    available: list[dict[str, Any]] = []
+    try:
+        available = list_gemini_models(key)
+    except GeminiError as exc:
+        errors.append(f"ListModels: {exc}")
+        log(f"ListModels 실패 — {exc}")
+        if exc.fatal:
+            raise RuntimeError(f"Gemini 키/권한 오류: {exc}") from exc
+    except Exception as exc:
+        errors.append(f"ListModels: {exc}")
+        log(f"ListModels 실패 — {exc}")
+
+    dynamic_models = [m for m in rank_gemini_models(available) if m not in tried][:MAX_DYNAMIC_MODEL_ATTEMPTS]
+    if dynamic_models:
+        log(f"ListModels 후보: {', '.join(dynamic_models)}")
+        text = try_models(dynamic_models)
+        if text:
+            return text
+    elif available:
+        errors.append("ListModels: generateContent 를 지원하는 사용 가능한 텍스트 모델이 없습니다")
+
+    detail = " / ".join(errors[-4:]) if errors else "원인 미상"
+    raise RuntimeError(f"Gemini 모델 호출 실패 — {detail}")
 
 def call_openai(prompt: str) -> str:
     key = os.environ["OPENAI_API_KEY"].strip()
@@ -887,7 +1234,6 @@ def call_openai(prompt: str) -> str:
     data = r.json()
     return str((data["choices"][0]["message"].get("content") or "")).strip()
 
-
 def call_ai(prompt: str) -> str:
     provider = get_ai_provider()
     if provider == "gemini":
@@ -896,22 +1242,27 @@ def call_ai(prompt: str) -> str:
         return call_openai(prompt)
     raise RuntimeError("AI API 키가 없습니다")
 
-
 def build_ai_prompt(selected: list[dict[str, Any]]) -> str:
     lines = [
-        "아래는 한국 상장 관심 종목들의 새 공시와 뉴스입니다. 각 종목에 대해 주가 관점의 시사점을 한국어로 간결하게 분석하세요.",
+        "당신은 한국 상장 기업의 공시·뉴스를 주가 관점에서 해석하는 애널리스트입니다.",
+        f"오늘은 {datetime.now(KST).strftime('%Y-%m-%d')} (KST) 입니다.",
+        "아래 입력에 있는 종목만 다루고, 입력에 없는 사실·수치·전망은 절대 지어내지 마세요.",
         "",
-        "출력 형식 (종목마다 정확히 이 형식으로):",
+        "출력 형식 (종목마다 정확히 이 형식으로, 다른 머리말 없이):",
         "### 종목코드",
-        "- 핵심 요약: ...",
-        "- 판단: 호재 또는 악재 또는 중립 — 한 줄 이유",
-        "- 주가·실적·수급 시사점: ...",
+        "[공시·뉴스 요약]",
+        "- 무슨 내용인지 2~3줄로 풀어서 설명 (공시는 어떤 결정·계약·실적인지, 뉴스는 어떤 사안인지)",
+        "[주가 인사이트]",
+        "- 판단: 호재 / 악재 / 중립 중 하나",
+        "- 이유: 한 줄 근거",
+        "- 영향: 실적·수급·밸류에이션에 미칠 영향",
+        "- 체크포인트: 앞으로 확인할 것 (근거가 부족하면 '추가 확인 필요')",
         "",
         "규칙:",
-        "- 입력에 있는 종목 코드만 사용하세요. 입력에 없는 종목은 쓰지 마세요.",
-        "- 입력에 없는 사실·수치·전망을 지어내지 마세요. 근거가 부족하면 '추가 확인 필요'라고 적으세요.",
+        "- 입력에 있는 종목 코드만 사용하세요.",
         "- 매수·매도 추천이 아니라 참고용 해석으로 쓰세요.",
-        "- 종목당 4줄 이내로, 전체적으로 짧고 명확하게 쓰세요.",
+        "- 종목당 8줄 이내, 전체적으로 짧고 명확한 한국어로 쓰세요.",
+        "- 요약문이 없고 제목만 있는 뉴스는 제목에서 확인되는 사실만 서술하세요.",
         "",
         "===== 입력 데이터 =====",
     ]
@@ -919,18 +1270,34 @@ def build_ai_prompt(selected: list[dict[str, Any]]) -> str:
         stock = detail["stock"]
         lines.append("")
         lines.append(f"[{stock.get('name')} ({stock.get('code')}) · {detail['group_label']}]")
+        news_total = int(detail.get("news_total") or 0)
         if detail["disclosures"]:
-            lines.append("공시:")
-            for disc in detail["disclosures"]:
-                lines.append(f"- {disc['rcept_dt']} | {disc['report_nm']}")
+            lines.append(f"공시 {len(detail['disclosures'])}건:")
+            for index, disc in enumerate(detail["disclosures"], 1):
+                rcept_dt = str(disc.get("rcept_dt") or "-").strip()
+                if len(rcept_dt) == 8 and rcept_dt.isdigit():
+                    rcept_dt = f"{rcept_dt[:4]}-{rcept_dt[4:6]}-{rcept_dt[6:8]}"
+                parts = [f"접수일 {rcept_dt}", f"공시명: {disc['report_nm']}"]
+                if disc.get("flr_nm"):
+                    parts.append(f"제출인: {disc['flr_nm']}")
+                if disc.get("rm"):
+                    parts.append(f"비고: {disc['rm']}")
+                lines.append(f"  {index}) " + " | ".join(parts))
         if detail["news"]:
-            lines.append("뉴스:")
-            for news in detail["news"]:
-                lines.append(f"- {fmt_kst(news['pub'])} | {news.get('source') or '언론사 미상'} | {news['title']}")
+            shown = len(detail["news"])
+            head = f"뉴스 {shown}건"
+            if news_total > shown:
+                head += f" (최근 {detail['news_lookback_hours']}시간 관련 기사 총 {news_total}건 중 상위 {shown}건)"
+            lines.append(head + ":")
+            for index, news in enumerate(detail["news"], 1):
+                lines.append(
+                    f"  {index}) {fmt_kst(news['pub'])} | {news.get('source') or '언론사 미상'} | {news['title']}"
+                )
+                if news.get("snippet"):
+                    lines.append(f"     요약문: {news['snippet']}")
         if not detail["disclosures"] and not detail["news"]:
             lines.append("(내용 없음)")
     return "\n".join(lines)
-
 
 def parse_ai_sections(text: str) -> dict[str, str]:
     """'### 005930' 형태로 시작하는 종목별 블록을 코드 → 본문으로 파싱."""
@@ -938,81 +1305,128 @@ def parse_ai_sections(text: str) -> dict[str, str]:
     current: str | None = None
     for raw_line in (text or "").splitlines():
         stripped = raw_line.strip()
-        match = re.match(r"^#{1,4}\s*(\d{6})\b", stripped)
-        if match:
-            current = match.group(1)
-            sections.setdefault(current, [])
+        if stripped.startswith("#"):
+            match = re.match(r"^#{1,4}\s*(\d{6})\b", stripped)
+            if match:
+                current = match.group(1)
+                sections.setdefault(current, [])
+                continue
+            current = None  # 종목 코드가 아닌 머리말: 이후 줄은 어느 종목에도 붙이지 않음
             continue
         if current is not None:
             sections[current].append(raw_line)
     cleaned = {code: "\n".join(body).strip() for code, body in sections.items()}
     return {code: body for code, body in cleaned.items() if body}
 
-
 # ---------------------------------------------------------------------------
-# 알림 메시지
+# 알림 메시지 (HTML + 짧은 하이퍼링크)
 # ---------------------------------------------------------------------------
 
-def build_alert_text(
+def _text_line(text: str) -> Line:
+    return esc(text), text
+
+def _ai_section_lines(section: str) -> list[Line]:
+    out: list[Line] = []
+    for raw in section.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            out.append((f"<b>{esc(line)}</b>", line))
+        elif line.startswith(("-", "•", "", "·")):
+            body = line.lstrip("-•· ").strip()
+            if body.startswith("판단"):
+                out.append((f"  <b>• {esc(body)}</b>", f"  • {body}"))
+            else:
+                out.append(_text_line(f"  • {body}"))
+        else:
+            out.append(_text_line(f"  {line}"))
+    return out
+
+def build_alert_blocks(
     selected: list[dict[str, Any]],
     ai_sections: dict[str, str],
     ai_global: str | None,
     now_kst_dt: datetime,
     header_notes: list[str],
     ai_expected: bool = False,
-) -> str:
+) -> list[list[Line]]:
+    """텔레그램 메시지를 블록(종목 단위) 목록으로 만든다. 각 줄은 (HTML, 일반텍스트) 쌍."""
     group_counts: dict[str, int] = {}
     for detail in selected:
         label = detail["group_label"]
         group_counts[label] = group_counts.get(label, 0) + 1
     group_summary = " · ".join(f"{label} {count}" for label, count in group_counts.items())
 
-    lines = [
-        "📈 관심종목 공시·뉴스 알림",
-        f"{now_kst_dt.strftime('%Y-%m-%d %H:%M')} KST · 새 소식 {len(selected)}종목 ({group_summary})",
-    ]
+    blocks: list[list[Line]] = []
+    header: list[Line] = [("📈 <b>관심종목 공시·뉴스 알림</b>", "📈 관심종목 공시·뉴스 알림")]
+    header.append(
+        _text_line(f"{now_kst_dt.strftime('%Y-%m-%d %H:%M')} KST · 새 소식 {len(selected)}종목 ({group_summary})")
+    )
     for note in header_notes:
-        lines.append(f"⚠️ {note}")
+        header.append(_text_line(f"⚠️ {truncate_text(note, 200)}"))
+    blocks.append(header)
 
     for detail in selected:
         stock = detail["stock"]
         code = str(stock["code"])
-        lines.append("")
-        lines.append("━━━━━━━━━━━━━━")
-        lines.append(f"■ {stock.get('name')} ({code}) · {detail['group_label']}")
+        name = str(stock.get("name") or code)
+        label = str(detail["group_label"])
+        block: list[Line] = [("", ""), _text_line(SEPARATOR)]
+        block.append((f"<b>■ {esc(name)} ({esc(code)})</b> · {esc(label)}", f"■ {name} ({code}) · {label}"))
 
         if detail["disclosures"]:
-            lines.append("[공시]")
+            block.append(("<b>[공시]</b>", "[공시]"))
             for disc in detail["disclosures"]:
-                lines.append(f"• {fmt_dart_date(disc['rcept_dt'])} {disc['report_nm']}")
-                lines.append(f"  {disc['url']}")
+                title = f"{fmt_dart_date(disc.get('rcept_dt'))} {disc['report_nm']}".strip()
+                url = str(disc.get("url") or "")
+                block.append(
+                    (
+                        f"• {esc(title)} · <a href="{esc_attr(url)}">공시</a>",
+                        f"• {title} · {url}",
+                    )
+                )
 
         if detail["news"]:
-            lines.append("[뉴스]")
+            block.append(("<b>[뉴스]</b>", "[뉴스]"))
             for news in detail["news"]:
-                source = news.get("source") or ""
+                source = str(news.get("source") or "")
                 when = fmt_kst(news["pub"], "%m/%d %H:%M")
                 meta = f"{source} · {when}" if source else when
-                lines.append(f"• {news['title']} ({meta})")
-                lines.append(f"  {news['link']}")
+                title = str(news["title"])
+                url = str(news.get("link") or "")
+                block.append(
+                    (
+                        f"• {esc(title)} ({esc(meta)}) · <a href="{esc_attr(url)}">원문</a>",
+                        f"• {title} ({meta}) · {url}",
+                    )
+                )
+                snippet = str(news.get("snippet") or "")
+                if snippet:
+                    block.append(_text_line(f"  ↳ {snippet}"))
 
         section = ai_sections.get(code)
         if section:
-            lines.append("🤖 AI 분석")
-            lines.append(section)
+            block.append(("", ""))
+            block.append(("🤖 <b>AI 분석</b>", "🤖 AI 분석"))
+            block.extend(_ai_section_lines(section))
         elif ai_expected and not ai_global:
-            lines.append("🤖 AI 분석: (이 종목은 분석 응답이 없습니다)")
+            block.append(_text_line("🤖 AI 분석: (이 종목은 분석 응답이 없습니다)"))
+
+        blocks.append(block)
 
     if ai_global:
-        lines.append("")
-        lines.append("━━━━━━━━━━━━━━")
-        lines.append("🤖 AI 분석")
-        lines.append(ai_global)
+        block = [("", ""), _text_line(SEPARATOR), ("🤖 <b>AI 분석</b>", "🤖 AI 분석")]
+        block.extend(_ai_section_lines(ai_global))
+        blocks.append(block)
 
-    lines.append("")
-    lines.append("※ AI 분석은 공시·뉴스 헤드라인 기반 참고용 해석이며 투자 권유가 아닙니다.")
-    return "\n".join(lines)
-
+    blocks.append(
+        [
+            ("", ""),
+            _text_line("※ AI 분석은 공시·뉴스 제목·요약을 바탕으로 한 참고용 해석이며 투자 권유가 아닙니다."),
+        ]
+    )
+    return blocks
 
 # ---------------------------------------------------------------------------
 # 상태
@@ -1028,6 +1442,9 @@ def load_seen() -> dict[str, Any]:
     data.setdefault("news_watermarks", {})
     data.setdefault("last_alert", {})
     data.setdefault("initialized", False)
+    data.setdefault("gemini_model", "")
+    if not isinstance(data["gemini_model"], str):
+        data["gemini_model"] = ""
     if not isinstance(data["disclosures"], list):
         data["disclosures"] = []
     if not isinstance(data["news"], list):
@@ -1037,7 +1454,6 @@ def load_seen() -> dict[str, Any]:
     if not isinstance(data["last_alert"], dict):
         data["last_alert"] = {}
     return data
-
 
 # ---------------------------------------------------------------------------
 # 메인
@@ -1103,7 +1519,7 @@ def main() -> int:
             )
         for warning in config_warnings:
             message += f"\n⚠️ {warning}"
-        if tg.send_text(message):
+        if tg.send_plain(message):
             seen["initialized"] = True
             if not dry_run:
                 save_json(SEEN_PATH, seen)
@@ -1176,6 +1592,8 @@ def main() -> int:
                 "all_new_disclosures": new_disc,
                 "news": cand_news[:max_news],
                 "all_candidate_news": cand_news,
+                "news_total": len(items),
+                "news_lookback_hours": lookback_hours,
                 "latest_pub": latest_pub,
                 "sort_key": (0 if new_disc else 1, last_dt, gi, si),
             }
@@ -1220,6 +1638,9 @@ def main() -> int:
     header_notes: list[str] = []
     ai_expected = False
     if get_ai_provider():
+        GEMINI_STATE["remembered"] = str(seen.get("gemini_model") or "").strip()
+        if GEMINI_STATE["remembered"]:
+            log(f"지난 실행에서 성공한 Gemini 모델을 먼저 시도: {GEMINI_STATE['remembered']}")
         try:
             prompt = build_ai_prompt(selected)
             ai_text = call_ai(prompt)
@@ -1246,10 +1667,14 @@ def main() -> int:
         header_notes.append("AI 분석 키 미설정 — 원문 목록만 전달합니다.")
     if settings.get("disclosures_enabled", True) and not os.environ.get("DART_API_KEY", "").strip():
         header_notes.append("DART_API_KEY 미설정 — 공시 조회를 건너뜁니다.")
+    if GEMINI_STATE.get("used"):
+        seen["gemini_model"] = GEMINI_STATE["used"]
 
     # 7) 메시지 작성 및 전송
-    text = build_alert_text(selected, ai_sections, ai_global, now_kst_dt, header_notes, ai_expected=ai_expected)
-    ok = tg.send_text(text)
+    blocks = build_alert_blocks(selected, ai_sections, ai_global, now_kst_dt, header_notes, ai_expected=ai_expected)
+    chunks = pack_blocks(blocks)
+    log(f"알림 메시지 {len(chunks)}건으로 분할 전송")
+    ok = tg.send_rich(chunks)
     if dry_run:
         log("[DRY RUN] 상태 파일은 변경하지 않았습니다.")
         return 0
@@ -1290,6 +1715,5 @@ def main() -> int:
     log(f"알림 전송 완료 · {len(selected)}종목 · seen 상태 저장")
     return 1 if failed else 0
 
-
-if __name__ == "__main__":
+if name == "main":
     sys.exit(main())
