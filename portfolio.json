@@ -399,18 +399,21 @@
     "custom": {
       "label": "직접 추가",
       "enabled": true,
-      "stocks": []
+      "stocks": [
+        {
+          "name": "HD한국조선해양",
+          "code": "009540",
+          "enabled": true
+        }
+      ]
     }
   },
   "related_companies": [
     {
       "id": "micron",
+      "key": "REL_MICRON",
       "name": "마이크론",
       "query": "Micron",
-      "aliases": [
-        "Micron",
-        "마이크론"
-      ],
       "relation": "고객사·경쟁사",
       "linked_stocks": [
         "005930",
@@ -418,44 +421,51 @@
         "NVDA",
         "222800"
       ],
+      "stock_code": "",
       "search_lang": "both",
+      "aliases": [
+        "Micron",
+        "마이크론"
+      ],
+      "exclude_terms": [],
       "exclude_keywords": [
         "price target",
         "stock forecast",
         "주가 전망",
         "목표주가"
       ],
+      "enabled": true,
       "note": "메모리 3사 중 하나. 삼성전자·SK하이닉스에는 경쟁사, 엔비디아에는 HBM 공급사, 심텍에는 패키지기판 고객사."
     },
     {
       "id": "apple",
+      "key": "REL_APPLE",
       "name": "애플",
       "query": "Apple",
-      "aliases": [
-        "Apple",
-        "애플"
-      ],
       "relation": "고객사",
       "linked_stocks": [
         "005930",
         "TSM"
       ],
+      "stock_code": "",
       "search_lang": "en",
+      "aliases": [
+        "Apple",
+        "애플"
+      ],
+      "exclude_terms": [],
       "exclude_keywords": [
         "price target",
         "stock forecast"
       ],
+      "enabled": true,
       "note": "삼성전자 부품·파운드리 고객사이자 TSMC 최대 고객사."
     },
     {
       "id": "meta",
+      "key": "REL_META",
       "name": "메타",
       "query": "Meta Platforms",
-      "aliases": [
-        "Meta Platforms",
-        "Meta",
-        "메타"
-      ],
       "relation": "고객사",
       "linked_stocks": [
         "005930",
@@ -463,22 +473,26 @@
         "NVDA",
         "TSM"
       ],
+      "stock_code": "",
       "search_lang": "en",
+      "aliases": [
+        "Meta Platforms",
+        "Meta",
+        "메타"
+      ],
+      "exclude_terms": [],
       "exclude_keywords": [
         "price target",
         "stock forecast"
       ],
+      "enabled": true,
       "note": "AI 서버·HBM·GPU 대형 수요처. 데이터센터 투자 확대가 메모리·파운드리 수요로 이어짐."
     },
     {
       "id": "amazon",
+      "key": "REL_AMAZON",
       "name": "아마존",
       "query": "Amazon",
-      "aliases": [
-        "Amazon",
-        "AWS",
-        "아마존"
-      ],
       "relation": "고객사",
       "linked_stocks": [
         "005930",
@@ -487,290 +501,358 @@
         "VRT",
         "VST"
       ],
+      "stock_code": "",
       "search_lang": "en",
+      "aliases": [
+        "Amazon",
+        "AWS",
+        "아마존"
+      ],
+      "exclude_terms": [],
       "exclude_keywords": [
         "price target",
         "stock forecast"
       ],
+      "enabled": true,
       "note": "AWS 데이터센터 투자 → 메모리·전력기기·데이터센터 전력·냉각 수요."
     },
     {
       "id": "broadcom",
+      "key": "REL_BROADCOM",
       "name": "브로드컴",
       "query": "Broadcom",
-      "aliases": [
-        "Broadcom",
-        "브로드컴"
-      ],
       "relation": "고객사",
       "linked_stocks": [
         "005930",
         "000660",
         "TSM"
       ],
+      "stock_code": "",
       "search_lang": "en",
+      "aliases": [
+        "Broadcom",
+        "브로드컴"
+      ],
+      "exclude_terms": [],
       "exclude_keywords": [
         "price target",
         "stock forecast"
       ],
+      "enabled": true,
       "note": "AI ASIC·네트워크 칩 수요처(HBM)이자 TSMC 파운드리 고객사."
     },
     {
       "id": "asml",
+      "key": "REL_ASML",
       "name": "ASML",
       "query": "ASML",
-      "aliases": [
-        "ASML",
-        "에이에스엠엘"
-      ],
       "relation": "공급사",
       "linked_stocks": [
         "005930",
         "000660",
         "TSM"
       ],
+      "stock_code": "",
       "search_lang": "en",
+      "aliases": [
+        "ASML",
+        "에이에스엠엘"
+      ],
+      "exclude_terms": [],
       "exclude_keywords": [
         "price target",
         "stock forecast"
       ],
+      "enabled": true,
       "note": "노광장비 공급사. 장비 발주·출하 계획이 설비투자 사이클의 선행 지표."
     },
     {
       "id": "tokyo_electron",
+      "key": "REL_TOKYO_ELECTRON",
       "name": "도쿄일렉트론",
       "query": "Tokyo Electron",
-      "aliases": [
-        "Tokyo Electron",
-        "도쿄일렉트론"
-      ],
       "relation": "공급사·경쟁사",
       "linked_stocks": [
         "005930",
         "000660"
       ],
+      "stock_code": "",
       "search_lang": "en",
+      "aliases": [
+        "Tokyo Electron",
+        "도쿄일렉트론"
+      ],
+      "exclude_terms": [],
       "exclude_keywords": [
         "price target",
         "stock forecast"
       ],
+      "enabled": true,
       "note": "전공정 장비 공급사이자 국내 장비·부품사의 경쟁사."
     },
     {
       "id": "lam_research",
+      "key": "REL_LAM_RESEARCH",
       "name": "램리서치",
       "query": "Lam Research",
+      "relation": "공급사",
+      "linked_stocks": [
+        "005930",
+        "000660"
+      ],
+      "stock_code": "",
+      "search_lang": "en",
       "aliases": [
         "Lam Research",
         "램리서치"
       ],
-      "relation": "공급사",
-      "linked_stocks": [
-        "005930",
-        "000660"
-      ],
-      "search_lang": "en",
+      "exclude_terms": [],
       "exclude_keywords": [
         "price target",
         "stock forecast"
       ],
+      "enabled": true,
       "note": "식각·증착 장비 공급사. 메모리 설비투자 사이클 지표."
     },
     {
       "id": "applied_materials",
+      "key": "REL_APPLIED_MATERIALS",
       "name": "어플라이드머티어리얼즈",
       "query": "Applied Materials",
-      "aliases": [
-        "Applied Materials",
-        "어플라이드머티어리얼즈"
-      ],
       "relation": "공급사",
       "linked_stocks": [
         "005930",
         "000660"
       ],
+      "stock_code": "",
       "search_lang": "en",
+      "aliases": [
+        "Applied Materials",
+        "어플라이드머티어리얼즈"
+      ],
+      "exclude_terms": [],
       "exclude_keywords": [
         "price target",
         "stock forecast"
       ],
+      "enabled": true,
       "note": "증착·CMP 장비 공급사."
     },
     {
       "id": "kla",
+      "key": "REL_KLA",
       "name": "KLA",
       "query": "KLA Corp",
+      "relation": "공급사",
+      "linked_stocks": [
+        "005930",
+        "000660"
+      ],
+      "stock_code": "",
+      "search_lang": "en",
       "aliases": [
         "KLA",
         "KLA Corp",
         "케이엘에이"
       ],
-      "relation": "공급사",
-      "linked_stocks": [
-        "005930",
-        "000660"
-      ],
-      "search_lang": "en",
+      "exclude_terms": [],
       "exclude_keywords": [
         "price target",
         "stock forecast"
       ],
+      "enabled": true,
       "note": "검사·계측 장비 공급사."
     },
     {
       "id": "ge_vernova",
+      "key": "REL_GE_VERNOVA",
       "name": "GE버노바",
       "query": "GE Vernova",
+      "relation": "경쟁사",
+      "linked_stocks": [
+        "267260",
+        "034020"
+      ],
+      "stock_code": "",
+      "search_lang": "en",
       "aliases": [
         "GE Vernova",
         "GE버노바"
       ],
-      "relation": "경쟁사",
-      "linked_stocks": [
-        "267260",
-        "034020"
-      ],
-      "search_lang": "en",
+      "exclude_terms": [],
       "exclude_keywords": [
         "price target",
         "stock forecast"
       ],
+      "enabled": true,
       "note": "전력기기·가스터빈 경쟁사. 수주·수익성 가이던스가 국내 업체 주가에 직접 영향."
     },
     {
       "id": "siemens_energy",
+      "key": "REL_SIEMENS_ENERGY",
       "name": "지멘스에너지",
       "query": "Siemens Energy",
-      "aliases": [
-        "Siemens Energy",
-        "지멘스에너지"
-      ],
       "relation": "경쟁사",
       "linked_stocks": [
         "267260",
         "034020"
       ],
+      "stock_code": "",
       "search_lang": "en",
+      "aliases": [
+        "Siemens Energy",
+        "지멘스에너지"
+      ],
+      "exclude_terms": [],
       "exclude_keywords": [
         "price target",
         "stock forecast"
       ],
+      "enabled": true,
       "note": "전력기기·가스터빈 경쟁사."
     },
     {
       "id": "eaton",
+      "key": "REL_EATON",
       "name": "이튼",
       "query": "Eaton",
-      "aliases": [
-        "Eaton",
-        "이튼"
-      ],
       "relation": "경쟁사",
       "linked_stocks": [
         "267260",
         "VRT"
       ],
+      "stock_code": "",
       "search_lang": "en",
+      "aliases": [
+        "Eaton",
+        "이튼"
+      ],
+      "exclude_terms": [],
       "exclude_keywords": [
         "price target",
         "stock forecast"
       ],
+      "enabled": true,
       "note": "배전·전력관리 경쟁사. 데이터센터 전력·냉각 설비에서는 버티브와도 경쟁."
     },
     {
       "id": "daeduck",
+      "key": "REL_DAEDUCK",
       "name": "대덕전자",
       "query": "대덕전자",
-      "aliases": [
-        "대덕전자"
-      ],
       "relation": "경쟁사",
       "linked_stocks": [
         "222800"
       ],
-      "search_lang": "ko",
       "stock_code": "353200",
+      "search_lang": "ko",
+      "aliases": [
+        "대덕전자"
+      ],
+      "exclude_terms": [],
+      "exclude_keywords": [],
+      "enabled": true,
       "note": "패키지기판(PCB) 경쟁사."
     },
     {
       "id": "hyosung_heavy",
+      "key": "REL_HYOSUNG_HEAVY",
       "name": "효성중공업",
       "query": "효성중공업",
-      "aliases": [
-        "효성중공업"
-      ],
       "relation": "경쟁사",
       "linked_stocks": [
         "267260",
         "034020"
       ],
-      "search_lang": "ko",
       "stock_code": "298040",
+      "search_lang": "ko",
+      "aliases": [
+        "효성중공업"
+      ],
+      "exclude_terms": [],
+      "exclude_keywords": [],
+      "enabled": true,
       "note": "변압기·전력기기 경쟁사. 수주 잔고가 업황 지표."
     },
     {
       "id": "ls_electric",
+      "key": "REL_LS_ELECTRIC",
       "name": "LS일렉트릭",
       "query": "LS일렉트릭",
+      "relation": "경쟁사",
+      "linked_stocks": [
+        "267260"
+      ],
+      "stock_code": "010120",
+      "search_lang": "ko",
       "aliases": [
         "LS일렉트릭",
         "LS ELECTRIC"
       ],
-      "relation": "경쟁사",
-      "linked_stocks": [
-        "267260"
-      ],
-      "search_lang": "ko",
-      "stock_code": "010120",
+      "exclude_terms": [],
+      "exclude_keywords": [],
+      "enabled": true,
       "note": "전력기기 경쟁사."
     },
     {
       "id": "sanil_electric",
+      "key": "REL_SANIL_ELECTRIC",
       "name": "산일전기",
       "query": "산일전기",
-      "aliases": [
-        "산일전기"
-      ],
       "relation": "경쟁사",
       "linked_stocks": [
         "267260"
       ],
-      "search_lang": "ko",
       "stock_code": "062040",
+      "search_lang": "ko",
+      "aliases": [
+        "산일전기"
+      ],
+      "exclude_terms": [],
+      "exclude_keywords": [],
+      "enabled": true,
       "note": "특수변압기(데이터센터용) 경쟁사."
     },
     {
       "id": "kepco",
+      "key": "REL_KEPCO",
       "name": "한국전력",
       "query": "한국전력",
-      "aliases": [
-        "한국전력",
-        "한전"
-      ],
       "relation": "고객사",
       "linked_stocks": [
         "267260",
         "034020",
         "028050"
       ],
-      "search_lang": "ko",
       "stock_code": "015760",
+      "search_lang": "ko",
+      "aliases": [
+        "한국전력",
+        "한전"
+      ],
+      "exclude_terms": [],
+      "exclude_keywords": [],
+      "enabled": true,
       "note": "국내 전력기기·발전플랜트 최대 발주처."
     },
     {
       "id": "daewoo_enc",
+      "key": "REL_DAEWOO_ENC",
       "name": "대우건설",
       "query": "대우건설",
-      "aliases": [
-        "대우건설"
-      ],
       "relation": "경쟁사",
       "linked_stocks": [
         "000720",
         "028050"
       ],
-      "search_lang": "ko",
       "stock_code": "047040",
+      "search_lang": "ko",
+      "aliases": [
+        "대우건설"
+      ],
+      "exclude_terms": [],
+      "exclude_keywords": [],
+      "enabled": true,
       "note": "국내 건설·플랜트 수주 경쟁사."
     }
   ],
