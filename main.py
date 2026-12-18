@@ -746,6 +746,44 @@ def iter_enabled_stocks(portfolio: dict[str, Any]):
         yield group_name, group, stock
 
 
+KR_STOCK_CODE_PATTERN = re.compile(r"[0-9A-Z]{6}")
+
+
+def is_dart_stock(stock: dict[str, Any]) -> bool:
+    """DART 공시 조회 대상인지 판별한다.
+
+    - 국내 상장 종목코드는 6자리 영숫자(예: 005930, 0162D0)이며 DART 조회 대상이다.
+    - market 이 "US" 이거나 search_lang 이 "en" 인 종목(예: GOOGL, BRK.B)은 제외한다.
+    - market 이 비어 있는 예전 설정은 6자리 코드에 숫자가 포함된 경우만 국내 코드로 본다(영문 티커 제외).
+    """
+    code = str(stock.get("code") or "").strip().upper()
+    if not KR_STOCK_CODE_PATTERN.fullmatch(code):
+        return False
+    market = str(stock.get("market") or "").strip().upper()
+    if market == "US":
+        return False
+    if market == "KR":
+        return True
+    if str(stock.get("search_lang") or "").strip().lower() == "en":
+        return False
+    return any(ch.isdigit() for ch in code)
+
+
+def stock_search_lang(stock: dict[str, Any]) -> str:
+    """종목 뉴스 검색 언어(ko/en/both). 미국 종목은 en, 국내 종목은 ko 가 기본값이다."""
+    lang = str(stock.get("search_lang") or "").strip().lower()
+    if lang in RELATED_LANG_CHOICES:
+        return lang
+    market = str(stock.get("market") or "").strip().upper()
+    if market == "US":
+        return "en"
+    if is_dart_stock(stock):
+        return "ko"
+    if market == "KR" or re.fullmatch(r"\d{6}", str(stock.get("code") or "").strip()):
+        return "ko"
+    return "en"
+
+
 def count_stocks(group: dict[str, Any]) -> int:
     return sum(1 for s in group.get("stocks", []) if isinstance(s, dict) and s.get("code"))
 
@@ -782,7 +820,7 @@ HELP_TEXT = (
     "/add 종목명 종목코드 [그룹] — 종목 추가\n"
     "   예) /add 한미반도체 042700\n"
     "   그룹 지정 예) /add 카카오 035720 custom\n"
-    "   그룹: core, sub_materials, custom (생략 시 custom)\n"
+    "   그룹: core, kr_other, us_stocks, custom (생략 시 custom)\n"
     "/remove 종목명 또는 종목코드 — 종목 삭제\n"
     "/help — 이 도움말\n\n"
     "발송 규칙\n"
@@ -1250,7 +1288,7 @@ def ensure_corp_codes(
     cache = load_json(CORP_CACHE_PATH, {})
     if not isinstance(cache, dict):
         cache = {}
-    wanted = {str(stock["code"]) for _g, _grp, stock in enabled_stocks}
+    wanted = {str(stock["code"]) for _g, _grp, stock in enabled_stocks if is_dart_stock(stock)}
     if extra_codes:
         wanted |= {str(code).strip() for code in extra_codes if str(code).strip()}
     missing = wanted - set(cache.keys())
@@ -1323,6 +1361,8 @@ def fetch_disclosures(
     errors: list[str] = []
 
     for _group_name, _group, stock in enabled_stocks:
+        if not is_dart_stock(stock):
+            continue
         code = str(stock["code"])
         info = corp_cache.get(code)
         if not info or not info.get("corp_code"):
@@ -1556,33 +1596,66 @@ def fetch_google_news(
 
 
 def fetch_news_for_stock(stock: dict[str, Any], settings: dict[str, Any], now_utc: datetime) -> list[dict[str, Any]]:
+    """관심 종목 뉴스 수집.
+
+    - market 이 "US" 이거나 search_lang 이 en/both 면 영문(또는 한·영) Google News RSS 를 검색한다.
+    - query 로 검색어를 지정할 수 있고(생략 시 종목명), exclude_keywords 로 잡음 기사를 뺀다.
+    - 검색 결과는 제목에 검색어·종목명·aliases 가 들어간 기사만 남긴다.
+    """
     name = str(stock["name"]).strip()
-    terms = [name] + [str(a) for a in (stock.get("aliases") or []) if str(a).strip()]
+    query = str(stock.get("query") or name).strip()
+    terms: list[str] = []
+    for value in [query, name, *(stock.get("aliases") or [])]:
+        text = str(value or "").strip()
+        if text and text not in terms:
+            terms.append(text)
     excludes = [str(e) for e in (stock.get("exclude_terms") or []) if str(e).strip()]
+    exclude_keywords = [compact_match(k) for k in (stock.get("exclude_keywords") or []) if compact_match(k)]
     lookback_hours = max(1, min(168, int(settings.get("news_lookback_hours", 24))))
-    entries = fetch_google_news(terms, excludes, "ko", lookback_hours, now_utc, query_override=name)
+    lang = stock_search_lang(stock)
+    langs = ["ko", "en"] if lang == "both" else [lang if lang in NEWS_LANG_PARAMS else "ko"]
 
     code = str(stock["code"])
     results: list[dict[str, Any]] = []
+    seen_titles: set[str] = set()
     seen_hashes: set[str] = set()
-    for entry in entries:
-        digest = news_hash(code, entry["title"])
-        if digest in seen_hashes:
+    errors: list[str] = []
+    for one_lang in langs:
+        try:
+            entries = fetch_google_news(terms, excludes, one_lang, lookback_hours, now_utc, query_override=query)
+        except Exception as exc:
+            errors.append(str(exc))
+            if len(langs) == 1:
+                raise
+            log(f"종목 뉴스 조회 실패({name}/{one_lang}): {exc}")
             continue
-        seen_hashes.add(digest)
-        results.append(
-            {
-                "type": "news",
-                "code": code,
-                "name": name,
-                "title": entry["title"],
-                "source": entry["source"],
-                "link": entry["link"],
-                "pub": entry["pub"],
-                "hash": digest,
-                "snippet": entry["snippet"],
-            }
-        )
+        for entry in entries:
+            if any(keyword in compact_match(entry["title"]) for keyword in exclude_keywords):
+                continue
+            norm = normalize_name(entry["title"])
+            if norm in seen_titles:
+                continue
+            seen_titles.add(norm)
+            digest = news_hash(code, entry["title"])
+            if digest in seen_hashes:
+                continue
+            seen_hashes.add(digest)
+            results.append(
+                {
+                    "type": "news",
+                    "code": code,
+                    "name": name,
+                    "title": entry["title"],
+                    "source": entry["source"],
+                    "link": entry["link"],
+                    "pub": entry["pub"],
+                    "hash": digest,
+                    "snippet": entry["snippet"],
+                    "lang": one_lang,
+                }
+            )
+    if langs and len(errors) == len(langs):
+        raise RuntimeError(" / ".join(errors[-2:]))
     results.sort(key=lambda x: x["pub"], reverse=True)
     return results
 
@@ -1964,7 +2037,7 @@ def call_openai(prompt: str) -> str:
         "messages": [
             {
                 "role": "system",
-                "content": "당신은 한국 주식시장 애널리스트입니다. 제공된 정보만 근거로 한국어로 간결하게 분석합니다.",
+                "content": "당신은 한국·미국 주식시장 애널리스트입니다. 제공된 정보만 근거로 한국어로 간결하게 분석합니다.",
             },
             {"role": "user", "content": prompt},
         ],
@@ -2034,7 +2107,7 @@ def build_ai_prompt(
 ) -> str:
     related_selected = related_selected or []
     lines = [
-        "당신은 한국 상장 기업의 공시·뉴스를 주가 관점에서 해석하는 애널리스트입니다.",
+        "당신은 한국·미국 상장 기업의 공시·뉴스를 주가 관점에서 해석하는 애널리스트입니다.",
         f"오늘은 {datetime.now(KST).strftime('%Y-%m-%d')} (KST) 입니다.",
         "아래 입력에 있는 종목·관계회사만 다루고, 입력에 없는 사실·수치·전망은 절대 지어내지 마세요.",
     ]
@@ -2043,7 +2116,7 @@ def build_ai_prompt(
     lines.extend(
         [
             "",
-            "출력 형식 — 관심 종목 블록 (입력의 6자리 종목코드마다):",
+            "출력 형식 — 관심 종목 블록 (입력의 종목코드·티커마다):",
             "### 005930",
             "[공시·뉴스 요약]",
             "- 무슨 내용인지 2~3줄로 풀어서 설명 (공시는 어떤 결정·계약·실적인지, 뉴스는 어떤 사안인지)",
@@ -2100,22 +2173,40 @@ def build_ai_prompt(
     return "\n".join(lines)
 
 
-def parse_ai_sections(text: str) -> dict[str, str]:
-    """'### 005930' / '### REL_NVIDIA' 형태로 시작하는 블록을 키 → 본문으로 파싱."""
+def parse_ai_sections(text: str, valid_codes: set[str] | None = None) -> dict[str, str]:
+    """'### 005930' / '### GOOGL' / '### REL_NVIDIA' 형태로 시작하는 블록을 키 → 본문으로 파싱.
+
+    valid_codes 를 넘기면 그 목록(종목코드·티커·REL_ 키)에 있는 머리말만 받는다.
+    """
     sections: dict[str, list[str]] = {}
     current: str | None = None
+    known = {str(c).strip().upper() for c in (valid_codes or set()) if str(c).strip()}
+    heading_pattern = re.compile(
+        r"^#{1,4}\s*\[?\s*((?i:REL_[a-z0-9_]+)|(?:\d{6})|(?:[A-Za-z][A-Za-z0-9]{0,5}(?:\.[A-Za-z])?))(?![A-Za-z0-9.])"
+    )
     for raw_line in (text or "").splitlines():
         stripped = raw_line.strip()
         if stripped.startswith("#"):
-            match = re.match(r"^#{1,4}\s*\[?\s*((?:\d{6})|(?i:REL_[a-z0-9_]+))", stripped)
+            match = heading_pattern.match(stripped)
+            key = ""
             if match:
                 key = match.group(1)
-                if key.upper().startswith("REL_"):
+                if key.upper().startswith("REL_") or not re.fullmatch(r"\d{6}", key):
                     key = key.upper()
+                if known and key.upper() not in known:
+                    key = ""
+            if not key and known:
+                # "### Alphabet (GOOGL)" 처럼 이름이 먼저 오고 괄호 안에 티커를 쓴 머리말도 받아 준다.
+                upper = stripped.upper()
+                for code in known:
+                    if re.search(r"(?<![A-Z0-9.])" + re.escape(code) + r"(?![A-Z0-9.])", upper):
+                        key = code
+                        break
+            if key:
                 current = key
                 sections.setdefault(current, [])
                 continue
-            current = None  # 종목 코드가 아닌 머리말: 이후 줄은 어느 종목에도 붙이지 않음
+            current = None  # 종목 코드·티커가 아닌 머리말: 이후 줄은 어느 종목에도 붙이지 않음
             continue
         if current is not None:
             sections[current].append(raw_line)
@@ -2569,521 +2660,4 @@ def load_seen() -> dict[str, Any]:
     data.setdefault("last_alert", {})
     data.setdefault("initialized", False)
     data.setdefault("gemini_model", "")
-    data.setdefault("pending_normal", [])
-    data.setdefault("last_normal_alert", "")
-    data.setdefault("related_last_fetch", "")
-    if not isinstance(data["gemini_model"], str):
-        data["gemini_model"] = ""
-    if not isinstance(data["pending_normal"], list):
-        data["pending_normal"] = []
-    if not isinstance(data["last_normal_alert"], str):
-        data["last_normal_alert"] = ""
-    if not isinstance(data["related_last_fetch"], str):
-        data["related_last_fetch"] = ""
-    if not isinstance(data["disclosures"], list):
-        data["disclosures"] = []
-    if not isinstance(data["news"], list):
-        data["news"] = []
-    if not isinstance(data["news_watermarks"], dict):
-        data["news_watermarks"] = {}
-    if not isinstance(data["last_alert"], dict):
-        data["last_alert"] = {}
-    return data
-
-
-# ---------------------------------------------------------------------------
-# 메인
-# ---------------------------------------------------------------------------
-
-def analyze_with_ai(
-    stock_details: list[dict[str, Any]],
-    related_details: list[dict[str, Any]],
-    urgent: bool,
-    seen: dict[str, Any],
-) -> tuple[dict[str, str], str | None, list[str], bool]:
-    """AI 분석 호출. 반환: (블록별 분석, 전체 분석, 헤더 경고, 분석 기대 여부)."""
-    ai_sections: dict[str, str] = {}
-    ai_global: str | None = None
-    header_notes: list[str] = []
-    ai_expected = False
-    if not get_ai_provider():
-        header_notes.append("AI 분석 키 미설정 — 원문 목록만 전달합니다.")
-        return ai_sections, ai_global, header_notes, ai_expected
-
-    GEMINI_STATE["remembered"] = str(seen.get("gemini_model") or "").strip()
-    if GEMINI_STATE["remembered"]:
-        log(f"지난 실행에서 성공한 Gemini 모델을 먼저 시도: {GEMINI_STATE['remembered']}")
-    try:
-        prompt = build_ai_prompt(stock_details, related_details, urgent=urgent)
-        ai_text = call_ai(prompt)
-        ai_sections = parse_ai_sections(ai_text)
-        if ai_sections:
-            ai_expected = True
-            missing = [
-                str(detail["stock"].get("name", detail["stock"]["code"]))
-                for detail in stock_details
-                if str(detail["stock"]["code"]) not in ai_sections
-            ]
-            missing += [
-                f"관계회사 {detail['related'].get('name')}"
-                for detail in related_details
-                if str(detail["related"].get("key")) not in ai_sections
-            ]
-            if missing:
-                header_notes.append(f"일부 블록의 AI 분석이 누락되었습니다: {', '.join(missing)}")
-        elif ai_text:
-            ai_global = ai_text
-            ai_expected = True
-        else:
-            header_notes.append("AI 분석 응답이 비어 있습니다.")
-    except Exception as exc:
-        message = f"AI 분석 호출 실패: {str(exc)[:180]}"
-        log(message)
-        header_notes.append(message)
-    if GEMINI_STATE.get("used"):
-        seen["gemini_model"] = GEMINI_STATE["used"]
-    return ai_sections, ai_global, header_notes, ai_expected
-
-
-def main(now: datetime | None = None) -> int:
-    now_utc = now or datetime.now(UTC)
-    if now_utc.tzinfo is None:
-        now_utc = now_utc.replace(tzinfo=UTC)
-    now_utc = now_utc.astimezone(UTC)
-    now_kst_dt = now_utc.astimezone(KST)
-    dry_run = env_flag("DRY_RUN")
-    test_message = env_flag("TEST_MESSAGE")
-
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    if not dry_run and (not token or not chat_id):
-        log("환경변수 TELEGRAM_BOT_TOKEN 과 TELEGRAM_CHAT_ID 가 필요합니다.")
-        return 1
-
-    tg = Telegram(token, chat_id, dry_run=dry_run)
-    portfolio = load_portfolio()
-    seen = load_seen()
-    settings = portfolio["settings"]
-
-    # 1) 텔레그램 명령어 (/list, /add, /remove) 처리
-    if not dry_run:
-        process_telegram_commands(portfolio, seen, tg)
-
-    enabled = list(iter_enabled_stocks(portfolio))
-    total_enabled = len(enabled)
-    related_companies = iter_related_companies(portfolio) if settings.get("related_enabled", True) else []
-    names = stock_name_map(portfolio)
-    log(f"활성 종목 {total_enabled}개 · 관계회사 {len(related_companies)}곳 · 시작")
-
-    if total_enabled == 0 and not related_companies:
-        log("활성화된 종목·관계회사가 없습니다. portfolio.json 의 enabled 를 확인하세요.")
-        return 0
-
-    # 설정 상태 점검 (첫 실행/테스트 메시지와 알림 헤더에 표시)
-    config_warnings: list[str] = []
-    if settings.get("disclosures_enabled", True) and not os.environ.get("DART_API_KEY", "").strip():
-        config_warnings.append("DART_API_KEY 미설정 — 공시 조회를 건너뜁니다.")
-    if not get_ai_provider():
-        config_warnings.append("AI 분석 키(GEMINI_API_KEY 또는 OPENAI_API_KEY) 미설정 — AI 분석 없이 원문만 전달합니다.")
-
-    # 2) 첫 실행 또는 수동 테스트 알림
-    failed = False
-    first_start = not bool(seen.get("initialized", False))
-    if not dry_run and (test_message or first_start):
-        if test_message:
-            message = (
-                "🔔 테스트 알림입니다.\n"
-                f"관심종목 공시·뉴스 알림 봇 연결이 정상입니다. ({now_kst_dt.strftime('%Y-%m-%d %H:%M')} KST)\n"
-                f"모니터링 종목: {total_enabled}개 · 관계회사 {len(related_companies)}곳"
-            )
-        else:
-            group_bits = [
-                f"{group.get('label', name)} {count_stocks(group)}"
-                for name, group in portfolio["groups"].items()
-                if group.get("enabled", True) and count_stocks(group) > 0
-            ]
-            message = (
-                "✅ 관심종목 공시·뉴스 알림 봇이 시작되었습니다.\n"
-                f"모니터링 종목: {total_enabled}개 ({' · '.join(group_bits)})\n"
-                f"관계회사: {len(related_companies)}곳 (고객사·경쟁사·공급사)\n"
-                "긴급 소식(실적 쇼크·회계문제·계약취소·가이던스 하향·유상증자 등)은 시간대와 상관없이 바로,\n"
-                "일반 소식은 평일 09:00~18:00 (KST) 정기 창에 모아 알려드릴게요.\n"
-                "명령어: /list · /add 종목명 종목코드 · /remove 종목명"
-            )
-        for warning in config_warnings:
-            message += f"\n⚠️ {warning}"
-        if tg.send_plain(message):
-            seen["initialized"] = True
-            if not dry_run:
-                save_json(SEEN_PATH, seen)
-        else:
-            failed = True
-            log("시작/테스트 알림 전송 실패")
-
-    # 3) DART 공시 수집 (관심 종목 + 국내 상장 관계회사)
-    disclosures_by_code: dict[str, list[dict[str, Any]]] = {}
-    related_disclosures: list[dict[str, Any]] = []
-    if settings.get("disclosures_enabled", True):
-        dart_key = os.environ.get("DART_API_KEY", "").strip()
-        if dart_key:
-            try:
-                extra_codes = {str(c["stock_code"]) for c in related_companies if c.get("stock_code")}
-                corp_cache = ensure_corp_codes(enabled, dart_key, extra_codes)
-                disclosures_by_code, dart_errors = fetch_disclosures(dart_key, corp_cache, enabled, settings, now_kst_dt)
-                if dart_errors:
-                    log(f"DART 조회 오류 {len(dart_errors)}건 — 예: {dart_errors[0]}")
-                related_disclosures, rel_dart_errors = fetch_related_disclosures(
-                    dart_key, corp_cache, related_companies, settings, now_kst_dt
-                )
-                if rel_dart_errors:
-                    log(f"DART 조회 오류(관계회사) {len(rel_dart_errors)}건 — 예: {rel_dart_errors[0]}")
-            except Exception as exc:
-                log(f"DART 공시 조회 실패: {exc}")
-
-    # 4) 뉴스 수집 (관심 종목 + 관계회사)
-    news_by_code: dict[str, list[dict[str, Any]]] = {}
-    if settings.get("news_enabled", True):
-        try:
-            news_by_code, news_errors = fetch_all_news(enabled, settings, now_utc)
-            if news_errors:
-                log(f"뉴스 조회 오류 {len(news_errors)}건 — 예: {news_errors[0]}")
-                if len(news_errors) >= total_enabled:
-                    config_warnings.append("뉴스 RSS 조회가 모두 실패했습니다. 잠시 후 다시 시도해 주세요.")
-        except Exception as exc:
-            log(f"뉴스 수집 실패: {exc}")
-
-    related_news: list[dict[str, Any]] = []
-    if settings.get("news_enabled", True) and related_companies:
-        interval = int(settings.get("related_fetch_interval_minutes", 0) or 0)
-        last_fetch = parse_iso(seen.get("related_last_fetch"))
-        if interval > 0 and last_fetch is not None and (now_utc - last_fetch) < timedelta(minutes=interval):
-            log(f"관계회사 뉴스는 {interval}분 간격 설정 — 이번 실행은 건너뜁니다.")
-        else:
-            related_news, rel_news_errors = fetch_all_related_news(related_companies, settings, now_utc)
-            if rel_news_errors:
-                log(f"관계회사 뉴스 조회 오류 {len(rel_news_errors)}건 — 예: {rel_news_errors[0]}")
-            if interval > 0:
-                seen["related_last_fetch"] = now_utc.isoformat()
-
-    # 5) 새 항목만 선별하고 중요도를 분류
-    seen_disc = set(seen.get("disclosures", []))
-    seen_news = set(seen.get("news", []))
-    watermarks: dict[str, str] = dict(seen.get("news_watermarks", {}))
-    last_alert: dict[str, str] = dict(seen.get("last_alert", {}))
-
-    valid_codes = {str(stock["code"]) for _g, _grp, stock in iter_all_stocks(portfolio)}
-    valid_codes |= {"rel:" + str(c["id"]) for c in (portfolio.get("related_companies") or [])}
-    # 대기 큐는 '지금 수집 중인' 종목·관계회사 것만 유지한다(끄거나 삭제한 대상의 대기는 버린다).
-    queue_codes = {str(stock["code"]) for _g, _grp, stock in enabled}
-    queue_codes |= {"rel:" + str(c["id"]) for c in related_companies}
-    queue_entries = prune_pending_normal(
-        [entry for entry in (seen.get("pending_normal") or []) if isinstance(entry, dict)],
-        settings,
-        now_utc,
-        queue_codes,
-    )
-    seen["pending_normal"] = queue_entries
-    pending_keys = {str(entry.get("key") or "") for entry in queue_entries}
-
-    max_stocks = max(1, min(25, int(settings.get("max_stocks_per_run", 6))))
-    max_news = max(1, min(10, int(settings.get("max_news_per_stock", 3))))
-    max_disc = max(1, min(10, int(settings.get("max_disclosures_per_stock", 5))))
-    lookback_hours = max(1, min(168, int(settings.get("news_lookback_hours", 24))))
-    max_related = max(0, min(25, int(settings.get("max_related_per_run", 4))))
-    max_related_news = max(1, min(10, int(settings.get("max_related_news_per_company", 2))))
-
-    def news_is_new(item: dict[str, Any], code: str) -> bool:
-        key = item_key(item)
-        if key in pending_keys or str(item.get("hash")) in seen_news:
-            return False
-        watermark = parse_iso(watermarks.get(code))
-        cutoff = (watermark - timedelta(minutes=15)) if watermark else (now_utc - timedelta(hours=lookback_hours))
-        return item["pub"] >= cutoff
-
-    def disclosure_is_new(item: dict[str, Any]) -> bool:
-        return str(item.get("rcept_no")) not in seen_disc and item_key(item) not in pending_keys
-
-    stock_items: list[dict[str, Any]] = []
-    for group_name, group, stock in enabled:
-        code = str(stock["code"])
-        group_label = str(group.get("label", group_name))
-        for disc in disclosures_by_code.get(code, []):
-            if not disclosure_is_new(disc):
-                continue
-            disc["group_label"] = group_label
-            apply_importance(disc, settings)
-            stock_items.append(disc)
-        for news in news_by_code.get(code, []):
-            if not news_is_new(news, code):
-                continue
-            news["group_label"] = group_label
-            apply_importance(news, settings)
-            stock_items.append(news)
-
-    related_items: list[dict[str, Any]] = []
-    for company in related_companies:
-        company_code = "rel:" + str(company["id"])
-        for disc in related_disclosures:
-            if str(disc.get("related_id")) != str(company["id"]) or not disclosure_is_new(disc):
-                continue
-            apply_importance(disc, settings)
-            related_items.append(disc)
-        for news in related_news:
-            if str(news.get("related_id")) != str(company["id"]) or not news_is_new(news, company_code):
-                continue
-            apply_importance(news, settings)
-            related_items.append(news)
-
-    urgent_items = [item for item in stock_items + related_items if item.get("importance") == URGENT]
-    normal_items = [item for item in stock_items + related_items if item.get("importance") != URGENT]
-    log(f"새 소식 {len(stock_items) + len(related_items)}건 — 긴급 {len(urgent_items)}건 · 일반 {len(normal_items)}건")
-
-    # 6) 긴급: 시간대와 무관하게 즉시 발송
-    urgent_ok = True
-    urgent_stock_details: list[dict[str, Any]] = []
-    urgent_related_details: list[dict[str, Any]] = []
-    if urgent_items:
-        urgent_stock_details, urgent_related_details = group_details_from_items(urgent_items, portfolio, settings)
-        urgent_stock_details, urgent_related_details, _urgent_dropped = dedupe_detail_titles(
-            urgent_stock_details, urgent_related_details
-        )
-        urgent_stock_details = [
-            cap_detail_items(detail, max_news, max_disc)
-            for detail in order_stock_details(urgent_stock_details, portfolio, last_alert)
-        ][:25]
-        urgent_related_details = [
-            cap_detail_items(detail, max_related_news, max_disc)
-            for detail in order_related_details(urgent_related_details, last_alert)
-        ][: max(1, max_related * 3)]
-
-        ai_sections, ai_global, header_notes, ai_expected = analyze_with_ai(
-            urgent_stock_details, urgent_related_details, True, seen
-        )
-        blocks = build_alert_blocks(
-            urgent_stock_details,
-            ai_sections,
-            ai_global,
-            now_kst_dt,
-            header_notes,
-            ai_expected=ai_expected,
-            related_selected=urgent_related_details,
-            urgent=True,
-        )
-        chunks = pack_blocks(blocks)
-        log(
-            f"[긴급] 종목 {len(urgent_stock_details)}개 · 관계회사 {len(urgent_related_details)}곳 "
-            f"— 메시지 {len(chunks)}건 즉시 발송"
-        )
-        urgent_ok = tg.send_rich(chunks)
-        if not urgent_ok:
-            failed = True
-            log("긴급 알림 전송 실패 — 다음 실행에서 다시 시도합니다.")
-
-    # 7) 일반: 대기 큐에 넣고, 평일 09:00~18:00 정기 창이면 함께 발송
-    queued_count = 0
-    if normal_items:
-        queued_count = queue_normal_items(seen, normal_items, settings, now_utc, queue_codes)
-        log(
-            f"일반 소식 {len(normal_items)}건 중 {queued_count}건을 대기 큐에 저장 "
-            f"(대기 {len(seen['pending_normal'])}건)"
-        )
-
-    window_open, window_reason = normal_window_state(
-        now_kst_dt, parse_iso(seen.get("last_normal_alert")), settings
-    )
-    normal_ok = True
-    flushed_display_keys: set[str] = set()
-    flushed_items: list[dict[str, Any]] = []
-    if window_open and seen["pending_normal"]:
-        batch_entries = list(seen["pending_normal"])
-        batch_items = [deserialize_pending_item(entry) for entry in batch_entries]
-        normal_stocks, normal_related = group_details_from_items(batch_items, portfolio, settings)
-        normal_stocks, normal_related, deduped_items = dedupe_detail_titles(normal_stocks, normal_related)
-        normal_stocks = [
-            cap_detail_items(detail, max_news, max_disc)
-            for detail in order_stock_details(normal_stocks, portfolio, last_alert)
-        ][:max_stocks]
-        normal_related = [
-            cap_detail_items(detail, max_related_news, max_disc)
-            for detail in order_related_details(normal_related, last_alert)
-        ][:max_related] if max_related else []
-
-        shown_items: list[dict[str, Any]] = []
-        for detail in normal_stocks + normal_related:
-            shown_items.extend(detail["disclosures"])
-            shown_items.extend(detail["news"])
-        flushed_items = shown_items + list(deduped_items)
-        flushed_display_keys = {item_key(item) for item in flushed_items}
-
-        if shown_items or deduped_items:
-            older_count = 0
-            for entry in batch_entries:
-                if str(entry.get("key") or "") not in flushed_display_keys:
-                    continue
-                queued_at = parse_iso(entry.get("queued_at"))
-                if queued_at is not None and queued_at < now_utc - timedelta(minutes=30):
-                    older_count += 1
-            header_notes = [f"업무 시간 외에 모아 둔 소식 {older_count}건을 함께 보냅니다."] if older_count else []
-            if settings.get("disclosures_enabled", True) and not os.environ.get("DART_API_KEY", "").strip():
-                header_notes.append("DART_API_KEY 미설정 — 공시 조회를 건너뜁니다.")
-
-            ai_sections, ai_global, ai_notes, ai_expected = analyze_with_ai(
-                normal_stocks, normal_related, False, seen
-            )
-            blocks = build_alert_blocks(
-                normal_stocks,
-                ai_sections,
-                ai_global,
-                now_kst_dt,
-                header_notes + ai_notes,
-                ai_expected=ai_expected,
-                related_selected=normal_related,
-                urgent=False,
-            )
-            chunks = pack_blocks(blocks)
-            log(
-                f"[일반] 정기 창({window_reason}) — 종목 {len(normal_stocks)}개 · "
-                f"관계회사 {len(normal_related)}곳 · 메시지 {len(chunks)}건 발송"
-            )
-            normal_ok = tg.send_rich(chunks)
-            if normal_ok:
-                remaining = [
-                    entry for entry in batch_entries if str(entry.get("key") or "") not in flushed_display_keys
-                ]
-                seen["pending_normal"] = remaining
-                seen["last_normal_alert"] = now_utc.isoformat()
-                log(f"정기 발송 완료 — 대기 큐 {len(remaining)}건 남음")
-            else:
-                failed = True
-                log("일반 알림 전송 실패 — 대기 큐를 그대로 두고 다음 창에서 다시 시도합니다.")
-    elif window_open:
-        log(f"정기 창({window_reason})이지만 대기 중인 일반 소식이 없습니다.")
-    else:
-        log(
-            f"일반 소식은 지금 보내지 않습니다({window_reason}) — 대기 {len(seen['pending_normal'])}건"
-        )
-
-    # 8) 처리 상태 저장
-    new_rcepts: list[str] = []
-    new_hashes: list[str] = []
-
-    def mark_processed(items: list[dict[str, Any]]) -> None:
-        for item in items:
-            if item.get("type") == "disclosure":
-                rcept = str(item.get("rcept_no") or "")
-                if rcept:
-                    new_rcepts.append(rcept)
-            else:
-                digest = str(item.get("hash") or "")
-                if digest:
-                    new_hashes.append(digest)
-
-    def advance_watermarks(items: list[dict[str, Any]]) -> None:
-        for item in items:
-            if item.get("type") != "news":
-                continue
-            code = str(item.get("code") or "")
-            pub = item.get("pub")
-            if not code or not isinstance(pub, datetime):
-                continue
-            current = parse_iso(watermarks.get(code))
-            if current is None or pub > current:
-                watermarks[code] = pub.isoformat()
-
-    def touch_last_alert(details: list[dict[str, Any]]) -> None:
-        for detail in details:
-            if "stock" in detail:
-                code = str(detail["stock"]["code"])
-            else:
-                code = "rel:" + str(detail["related"]["id"])
-            last_alert[code] = now_utc.isoformat()
-
-    if urgent_ok and urgent_items:
-        mark_processed(urgent_items)
-        advance_watermarks(urgent_items)
-        touch_last_alert(urgent_stock_details + urgent_related_details)
-
-    if flushed_items and normal_ok:
-        mark_processed(flushed_items)
-        advance_watermarks(flushed_items)
-        touch_last_alert(normal_stocks + normal_related)
-
-    # 일반 소식을 큐에 넣었거나 큐에서 발송했으면 워터마크를 진행시켜 같은 기사를 다시 잡지 않는다.
-    if normal_items or flushed_display_keys:
-        advance_watermarks(normal_items)
-
-    max_seen = max(100, int(settings.get("max_seen_items", 3000)))
-    seen["disclosures"] = cap_list(list(seen.get("disclosures", [])) + new_rcepts, max_seen)
-    seen["news"] = cap_list(list(seen.get("news", [])) + new_hashes, max_seen)
-    seen["news_watermarks"] = {key: value for key, value in watermarks.items() if key in valid_codes}
-    seen["last_alert"] = {key: value for key, value in last_alert.items() if key in valid_codes}
-    seen["pending_normal"] = prune_pending_normal(
-        [entry for entry in (seen.get("pending_normal") or []) if isinstance(entry, dict)],
-        settings,
-        now_utc,
-        queue_codes,
-    )
-    seen["initialized"] = True
-
-    if dry_run:
-        log("[DRY RUN] 상태 파일은 변경하지 않았습니다.")
-        return 0
-    save_json(SEEN_PATH, seen)
-    log(
-        f"실행 완료 · 긴급 {len(urgent_items)}건 · 일반 대기 {len(seen['pending_normal'])}건 · seen 상태 저장"
-    )
-    return 1 if failed else 0
-
-
-def run_loop(
-    interval_seconds: int = 120,
-    max_runs: int | None = None,
-    sleep: Callable[[float], None] = time.sleep,
-) -> int:
-    """연속 실행 모드: interval_seconds 간격으로 main() 을 반복한다."""
-    interval_seconds = max(1, int(interval_seconds))
-    runs = 0
-    while True:
-        started = time.monotonic()
-        try:
-            main()
-        except KeyboardInterrupt:
-            log("연속 실행을 중지합니다.")
-            return 0
-        except Exception as exc:
-            log(f"실행 중 처리하지 못한 오류: {exc}")
-        runs += 1
-        if max_runs is not None and runs >= max_runs:
-            return 0
-        wait = max(1.0, interval_seconds - (time.monotonic() - started))
-        log(f"{wait:.0f}초 후 다시 확인합니다. (연속 실행 {runs}회)")
-        try:
-            sleep(wait)
-        except KeyboardInterrupt:
-            log("연속 실행을 중지합니다.")
-            return 0
-
-
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="관심종목 공시·뉴스 텔레그램 알림 봇")
-    parser.add_argument("--loop", action="store_true", help="종료하지 않고 반복 실행 (개인 PC/서버용)")
-    parser.add_argument("--interval", type=int, default=120, help="--loop 실행 간격(초), 기본 120")
-    parser.add_argument("--max-runs", type=int, default=0, help="--loop 최대 실행 횟수 (0=무제한, 시험용)")
-    parser.add_argument("--dry-run", action="store_true", help="텔레그램으로 보내지 않고 화면에만 출력")
-    parser.add_argument("--test-message", action="store_true", help="봇 연결 테스트 알림을 함께 전송")
-    return parser.parse_args(argv)
-
-
-def cli(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
-    if args.dry_run:
-        os.environ["DRY_RUN"] = "true"
-    if args.test_message:
-        os.environ["TEST_MESSAGE"] = "true"
-    if args.loop:
-        return run_loop(args.interval, args.max_runs or None)
-    return main()
-
-
-if __name__ == "__main__":
-    sys.exit(cli())
+    data.setdefault
