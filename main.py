@@ -14,9 +14,12 @@
      시간대와 무관하게 발견 즉시 🚨 [긴급] 헤더로 발송
    - normal 은 평일 09:00~18:00 (KST) 정기 발송 창에서만 발송하고, 그 밖의 시간에 모인 소식은
      state/seen.json 의 pending_normal 큐에 쌓아 두었다가 다음 창에 함께 발송
-5) Gemini 또는 OpenAI API 로 ① 공시·뉴스 요약 ② 주가 인사이트 생성
-   - 관계회사 이슈는 "어떤 관심 종목의 고객사/경쟁사/공급사인지"를 함께 넘겨 시사점을 분석
-6) 텔레그램 sendMessage 로 전송 (HTML + 짧은 하이퍼링크, 4096자 초과 시 종목 블록 단위 분할)
+5) Gemini 또는 OpenAI API 활용
+   - 정기 요약: 업종·기업별 소식에 [1], [2] 번호를 매겨 1~2줄 핵심 요약을 쓰게 하고,
+     Python 이 [1] 을 실제 텔레그램 하이퍼링크로 치환(누락 번호는 줄 끝에 자동 보충).
+     실적·대형 수주·가이던스·규제 등 주가 판단에 중요할 때만 '↳ 시사점:' 1줄을 붙임.
+   - 긴급 알림: 한글 헤드라인 + 하이퍼링크 한 줄만 표시. 영문 긴급 뉴스는 제목만 1줄 한국어로 번역.
+6) 텔레그램 sendMessage 로 전송 (HTML, 4096자 초과 시 업종·기업 블록 단위 분할)
 7) state/seen.json 에 처리 상태 저장 (워크플로우가 자동 커밋)
 
 연속 실행 (Actions 무료 한도와 무관하게 1~2분 내 즉시 발송이 필요할 때, 개인 PC/서버에서)
@@ -227,7 +230,8 @@ URGENT_KEYWORD_NOISE = {
     "거래정지": ["거래정지종목"],
 }
 
-# 뉴스 제목·요약문 기준 긴급 키워드 (영어 — 단어 경계까지 확인: 'recall' ≠ 'recalled by')
+# 뉴스 제목·요약문 기준 긴급 키워드 (영어 — 단어 경계까지 확인)
+# 참고: 리콜은 'recall' 단독으로 보지 않고 아래 _english_recall_urgent() 에서 문맥으로 판정한다.
 URGENT_NEWS_KEYWORDS_EN = [
     # 실적 쇼크·어닝 미스
     "earnings miss", "earnings misses", "misses estimates", "missed estimates",
@@ -244,12 +248,44 @@ URGENT_NEWS_KEYWORDS_EN = [
     "loses order", "lost order",
     # 자본·상장
     "delisting", "trading halt", "trading suspended", "halts trading",
-    # 사고·리콜
-    "recall", "recalls", "halts production", "production halt", "plant shutdown",
+    # 사고·생산 중단 (리콜은 아래 문맥 판정)
+    "halts production", "production halt", "plant shutdown",
     "plant fire", "factory fire", "fab fire", "explosion",
     # 법적 리스크
     "bankruptcy", "insolvency", "raided",
 ]
+
+# 영문 리콜 문맥 — 'recall'·'recalls' 단독은 '회상하다' 뜻과 구분되지 않는다.
+# 예) "Elon Musk Recalls Berkshire Legend Charlie Munger …"(회상) → 긴급 아님.
+# 구체적 리콜 문맥(제품·안전·차량·배터리·식품·FDA 등)이나 'recalls 1.2 million units' 같은
+# '수량을 리콜하다' 형태일 때만 긴급으로 본다.
+EN_RECALL_NOUN_PHRASES = (
+    "product recall", "safety recall", "vehicle recall", "battery recall", "food recall",
+    "fda recall", "drug recall", "tire recall", "tyre recall", "airbag recall",
+    "voluntary recall", "massive recall", "nationwide recall", "global recall",
+    "recall notice", "recall announcement", "recall order", "recall plan", "recall campaign",
+    "recall list", "recall expands", "expands recall", "widens recall",
+)
+EN_RECALL_PHRASE_RE = re.compile(
+    r"(?<![a-z])(?:"
+    r"(?:announces?|announced|issues?|issued|triggers?|triggered|faces?|faced|expands?|expanded|widens?|widened)"
+    r"\s+(?:a\s+|an\s+|new\s+|another\s+|its\s+|the\s+|major\s+|massive\s+)?recall(?![a-z])"
+    r"|recall\s+(?:of|over|after|due\s+to|on|for)\b"
+    r")"
+)
+EN_RECALL_VERB_RE = re.compile(
+    r"(?<![a-z])(?:recalls?|recalled|recalling)\s+"
+    r"(?:about\s+|approximately\s+|around\s+|over\s+|more\s+than\s+|some\s+|nearly\s+|up\s+to\s+)?"
+    r"\d[\d,.]*\s*(?:million|thousand|hundred|units?|vehicles?|cars?|trucks?|suvs?|evs?|products?|"
+    r"batteries|battery|devices?|items?|packs?|bottles?|lots?|tons?|pounds?|kg|bags?|cans?|boxes?|pieces?|pcs|models?)"
+)
+
+
+def _english_recall_urgent(text_low: str) -> bool:
+    """영문 텍스트가 '제품 리콜' 뜻의 recall 인지 판정한다(회상 뜻의 recalls 오탐 방지)."""
+    if any(_hit_en(text_low, phrase) for phrase in EN_RECALL_NOUN_PHRASES):
+        return True
+    return bool(EN_RECALL_PHRASE_RE.search(text_low) or EN_RECALL_VERB_RE.search(text_low))
 
 # 평일 정기 발송 창 (09:00~18:00 KST) — cron 지연을 감안해 종료 시각 뒤 10분까지 허용
 NORMAL_WINDOW_START_HOUR = 9
@@ -346,6 +382,8 @@ def classify_news(
     for keyword in URGENT_NEWS_KEYWORDS_EN:
         if _hit_en(low, keyword):
             return URGENT, f"'{keyword}'"
+    if _english_recall_urgent(low):
+        return URGENT, "'recall(리콜)'"
     return NORMAL, ""
 
 
@@ -2063,114 +2101,152 @@ def call_ai(prompt: str) -> str:
     raise RuntimeError("AI API 키가 없습니다")
 
 
-def _prompt_item_lines(detail: dict[str, Any], names: dict[str, str] | None = None) -> list[str]:
-    """AI 프롬프트에 넣을 공시·뉴스 목록 줄."""
+NORMAL_SUMMARY_MAX_LINES = 3      # 정기 요약: 기업당 표시할 요약 줄 상한(프롬프트는 1~2줄 요청)
+NORMAL_TITLE_LIMIT = 110          # 정기 요약 폴백에서 원문 제목 최대 길이
+URGENT_HEADLINE_LIMIT = 120      # 긴급 한 줄 헤드라인 최대 길이
+
+
+def _normal_item_lines(detail: dict[str, Any]) -> list[str]:
+    """정기 요약 AI 프롬프트에 넣을 기업별 소식 목록.
+
+    번호 [1], [2] … 는 기업마다 새로 시작하며, 렌더링 시 _normal_link_entries() 와 같은 순서
+    (공시 먼저 → 뉴스) 를 쓴다.
+    """
     lines: list[str] = []
-    if detail["disclosures"]:
-        lines.append(f"공시 {len(detail['disclosures'])}건:")
-        for index, disc in enumerate(detail["disclosures"], 1):
-            rcept_dt = str(disc.get("rcept_dt") or "-").strip()
-            if len(rcept_dt) == 8 and rcept_dt.isdigit():
-                rcept_dt = f"{rcept_dt[:4]}-{rcept_dt[4:6]}-{rcept_dt[6:8]}"
-            parts = [f"접수일 {rcept_dt}", f"공시명: {disc['report_nm']}"]
-            if disc.get("flr_nm"):
-                parts.append(f"제출인: {disc['flr_nm']}")
-            if disc.get("rm"):
-                parts.append(f"비고: {disc['rm']}")
-            if disc.get("importance") == URGENT:
-                parts.append(f"중요도: 긴급({disc.get('importance_reason') or '분류'})")
-            lines.append(f"  {index}) " + " | ".join(parts))
-    if detail["news"]:
-        shown = len(detail["news"])
-        news_total = int(detail.get("news_total") or shown)
-        lookback = detail.get("news_lookback_hours")
-        head = f"뉴스 {shown}건"
-        if lookback and news_total > shown:
-            head += f" (최근 {lookback}시간 관련 기사 총 {news_total}건 중 상위 {shown}건)"
-        lines.append(head + ":")
-        for index, news in enumerate(detail["news"], 1):
-            parts = [fmt_kst(news["pub"]), news.get("source") or "언론사 미상", news["title"]]
-            if news.get("importance") == URGENT:
-                parts.append(f"긴급({news.get('importance_reason') or '분류'})")
-            lines.append(f"  {index}) " + " | ".join(parts))
-            if news.get("snippet"):
-                lines.append(f"     요약문: {news['snippet']}")
+    index = 0
+    for disc in detail.get("disclosures") or []:
+        index += 1
+        rcept_dt = str(disc.get("rcept_dt") or "-").strip()
+        if len(rcept_dt) == 8 and rcept_dt.isdigit():
+            rcept_dt = f"{rcept_dt[:4]}-{rcept_dt[4:6]}-{rcept_dt[6:8]}"
+        parts = ["공시", rcept_dt, str(disc.get("report_nm") or "")]
+        if disc.get("flr_nm"):
+            parts.append(f"제출인: {disc['flr_nm']}")
+        lines.append(f"  [{index}] " + " | ".join(parts))
+    for news in detail.get("news") or []:
+        index += 1
+        pub = news.get("pub")
+        when = fmt_kst(pub) if isinstance(pub, datetime) else "-"
+        parts = ["뉴스", when, str(news.get("source") or "언론사 미상"), str(news.get("title") or "")]
+        lines.append(f"  [{index}] " + " | ".join(parts))
+        if news.get("snippet"):
+            lines.append(f"       요약문: {news['snippet']}")
     if not lines:
-        lines.append("(내용 없음)")
+        lines.append("  (내용 없음)")
     return lines
 
 
-def build_ai_prompt(
-    selected: list[dict[str, Any]],
-    related_selected: list[dict[str, Any]] | None = None,
-    urgent: bool = False,
+def build_normal_ai_prompt(
+    stock_details: list[dict[str, Any]],
+    related_details: list[dict[str, Any]] | None = None,
 ) -> str:
-    related_selected = related_selected or []
+    """정기 요약용 AI 프롬프트 — 기업별 [1], [2] 번호 소식을 주고 1~2줄 핵심 요약(+중요할 때만 시사점 1줄)을 요청."""
+    related_details = related_details or []
     lines = [
-        "당신은 한국·미국 상장 기업의 공시·뉴스를 주가 관점에서 해석하는 애널리스트입니다.",
+        "당신은 한국·미국 상장 기업의 공시·뉴스를 정리하는 애널리스트입니다.",
         f"오늘은 {datetime.now(KST).strftime('%Y-%m-%d')} (KST) 입니다.",
         "아래 입력에 있는 종목·관계회사만 다루고, 입력에 없는 사실·수치·전망은 절대 지어내지 마세요.",
+        "이번 알림은 평일 정기 요약입니다. 기업(또는 관계회사)마다 소식 목록에 [1], [2] … 번호가 붙어 있습니다.",
+        "",
+        "출력 형식 — 기업·관계회사마다 블록 하나 (머리말은 입력에 적힌 종목코드·티커·REL_ 키를 그대로):",
+        "### 005930",
+        "- 핵심 요약 1~2줄. 근거가 된 소식 번호를 문장 끝에 [1], [2] 처럼 표기.",
+        "↳ 시사점: 실적·대형 수주·가이던스·규제·밸류체인 영향 등 주가 판단에 중요한 이슈일 때만 1줄.",
+        "",
+        "규칙:",
+        "- 번호는 기업마다 [1]부터 새로 시작합니다. 입력에 있는 번호만 사용하세요.",
+        "- 요약은 기업당 1~2줄, 간결한 한국어로 쓰세요. 영문 기사도 한국어로 요약하세요.",
+        "- 뉴스 제목을 그대로 옮기지 말고 무슨 일인지 핵심만 요약하세요.",
+        "- 소식 번호를 요약에 함께 붙이세요. 일부 번호를 빠뜨려도 시스템이 링크를 자동으로 덧붙입니다.",
+        "- 시사점 줄은 정말 중요할 때만 쓰고, 단순·일상 소식이면 시사점 줄을 아예 쓰지 마세요.",
+        "- 매수·매도 추천이 아니라 참고용 정리로 쓰세요.",
+        "",
+        "===== 입력 데이터 =====",
     ]
-    if urgent:
-        lines.append("지금은 [긴급] 알림입니다. 긴급 소식이므로 종목당 5줄 이내로 핵심만 짧게 쓰세요.")
-    lines.extend(
-        [
-            "",
-            "출력 형식 — 관심 종목 블록 (입력의 종목코드·티커마다):",
-            "### 005930",
-            "[공시·뉴스 요약]",
-            "- 무슨 내용인지 2~3줄로 풀어서 설명 (공시는 어떤 결정·계약·실적인지, 뉴스는 어떤 사안인지)",
-            "[주가 인사이트]",
-            "- 판단: 호재 / 악재 / 중립 중 하나",
-            "- 이유: 한 줄 근거",
-            "- 영향: 실적·수급·밸류에이션에 미칠 영향",
-            "- 체크포인트: 앞으로 확인할 것 (근거가 부족하면 '추가 확인 필요')",
-            "",
-            "출력 형식 — 관계회사 블록 (입력의 REL_… ID 그대로):",
-            "### REL_NVIDIA",
-            "[관계회사 이슈 요약]",
-            "- 무슨 일인지 2~3줄",
-            "[관심 종목 시사점]",
-            "- 영향 종목: 삼성전자(005930) — 어떤 경로(수주·공급·가격·경쟁)로 영향을 주는지",
-            "- 판단: 호재 / 악재 / 중립 중 하나",
-            "- 이유: 한 줄 근거",
-            "- 체크포인트: 앞으로 확인할 것 (근거가 부족하면 '추가 확인 필요')",
-            "",
-            "규칙:",
-            "- 입력에 있는 종목 코드와 REL_ ID 만 사용하세요.",
-            "- 관계회사 블록은 반드시 입력에 적힌 '연결 종목'을 기준으로 시사점을 쓰세요.",
-            "- 매수·매도 추천이 아니라 참고용 해석으로 쓰세요.",
-            "- 종목당 8줄 이내, 전체적으로 짧고 명확한 한국어로 쓰세요.",
-            "- 요약문이 없고 제목만 있는 뉴스는 제목에서 확인되는 사실만 서술하세요.",
-            "",
-            "===== 입력 데이터 =====",
-        ]
-    )
-
-    for detail in selected:
+    for detail in stock_details:
         stock = detail["stock"]
         lines.append("")
-        lines.append(f"[{stock.get('name')} ({stock.get('code')}) · {detail['group_label']}]")
-        lines.extend(_prompt_item_lines(detail))
-
-    if related_selected:
+        lines.append(f"[{stock.get('name')} ({stock.get('code')}) · {detail_sector(detail)}]")
+        lines.extend(_normal_item_lines(detail))
+    if related_details:
         lines.append("")
-        lines.append("[관계회사 뉴스]")
+        lines.append("[관계회사]")
         lines.append(
             "아래는 관심 종목과 연결된 고객사·경쟁사·공급사 소식입니다. "
-            "각 소식이 연결된 관심 종목의 주가에 어떤 경로로 영향을 주는지 함께 분석하세요."
+            "연결된 관심 종목에 미치는 영향이 중요할 때만 시사점을 1줄로 쓰세요."
         )
-        for detail in related_selected:
+        for detail in related_details:
             related = detail["related"]
             linked = detail.get("linked_text") or "연결 종목 없음"
             lines.append("")
-            lines.append(
-                f"### {related['key']} — {related['name']} · {related['relation']} · 연결 종목: {linked}"
-            )
-            if related.get("query") and str(related["query"]) != str(related["name"]):
-                lines.append(f"검색어: {related['query']}")
-            lines.extend(_prompt_item_lines(detail))
+            lines.append(f"[{related['key']} — {related['name']} · {related['relation']} · 연결 종목: {linked}]")
+            lines.extend(_normal_item_lines(detail))
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# 긴급 영문 헤드라인 한글 번역 (짧은 저비용 프롬프트)
+# ---------------------------------------------------------------------------
+
+_TRANSLATION_LINE_RE = re.compile(r"^\s*(?:\[)?(\d+)(?:\])?\s*[|｜:.)\-]\s*(.+?)\s*$")
+
+
+def parse_translation_lines(text: str, count: int | None = None) -> dict[int, str]:
+    """'1|한글 번역' 형태의 응답을 번호 → 번역문으로 파싱한다."""
+    out: dict[int, str] = {}
+    for raw in str(text or "").splitlines():
+        match = _TRANSLATION_LINE_RE.match(raw.strip())
+        if not match:
+            continue
+        index = int(match.group(1))
+        if count is not None and not (1 <= index <= count):
+            continue
+        value = match.group(2).strip().strip("\"'“”‘’").strip()
+        if value:
+            out[index] = value
+    return out
+
+
+def _needs_korean_translation(item: dict[str, Any]) -> bool:
+    """한글이 없는 영문 뉴스라서 헤드라인 번역이 필요한지."""
+    if item.get("type") == "disclosure" or item.get("report_nm"):
+        return False
+    return not re.search(r"[가-힣]", str(item.get("title") or ""))
+
+
+def translate_urgent_headlines(items: list[dict[str, Any]]) -> dict[str, str]:
+    """긴급 영문 뉴스 제목만 Gemini/OpenAI 로 1줄 한국어 번역.
+
+    반환: {item_key: 번역 헤드라인}. API 키가 없거나 실패하면 빈 dict → 원문 영문 제목으로 폴백.
+    """
+    targets = [item for item in items if _needs_korean_translation(item)]
+    if not targets or not get_ai_provider():
+        return {}
+    lines = [
+        "아래 영문 주식 뉴스 헤드라인을 한국어로 자연스럽고 간결하게 1줄씩 번역하세요.",
+        "규칙:",
+        "- 각 줄 앞의 번호를 그대로 두고 '번호|번역' 형식으로만 답하세요. 다른 설명은 쓰지 마세요.",
+        "- 원문의 핵심 사실만 담아 60자 이내로 짧게 쓰세요.",
+        "- 고유명사·티커(NVIDIA, TSMC, HBM, AI 등)는 널리 쓰는 표기를 쓰세요.",
+        "- 따옴표나 마크다운(** 등)은 쓰지 마세요.",
+        "",
+    ]
+    for index, item in enumerate(targets, 1):
+        lines.append(f"{index}. {str(item.get('title') or '').strip()}")
+    try:
+        text = call_ai("\n".join(lines))
+    except Exception as exc:
+        log(f"긴급 헤드라인 번역 실패 — 영문 원문으로 표시합니다: {str(exc)[:180]}")
+        return {}
+    parsed = parse_translation_lines(text, len(targets))
+    translations: dict[str, str] = {}
+    for index, item in enumerate(targets, 1):
+        translated = parsed.get(index)
+        if translated and re.search(r"[가-힣]", translated):
+            translations[item_key(item)] = truncate_text(translated.replace("**", ""), URGENT_HEADLINE_LIMIT)
+    if translations:
+        log(f"긴급 영문 헤드라인 {len(translations)}/{len(targets)}건 한글 번역")
+    return translations
 
 
 def parse_ai_sections(text: str, valid_codes: set[str] | None = None) -> dict[str, str]:
@@ -2222,162 +2298,338 @@ def _text_line(text: str) -> Line:
     return esc(text), text
 
 
-def _ai_section_lines(section: str) -> list[Line]:
-    out: list[Line] = []
-    for raw in section.splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        if line.startswith("[") and line.endswith("]"):
-            out.append((f"<b>{esc(line)}</b>", line))
-        elif line.startswith(("-", "•", "*", "·")):
-            body = line.lstrip("-•*· ").strip()
-            if body.startswith("판단"):
-                out.append((f"  <b>• {esc(body)}</b>", f"  • {body}"))
-            else:
-                out.append(_text_line(f"  • {body}"))
-        else:
-            out.append(_text_line(f"  {line}"))
+def _text_line(text: str) -> Line:
+    return esc(text), text
+
+
+def detail_sector(detail: dict[str, Any]) -> str:
+    """종목 detail 이 속한 업종 파트. sector 가 비어 있으면(예: /add 추가 종목) group_label 로 폴백."""
+    stock = detail.get("stock") or {}
+    sector = str(detail.get("sector") or stock.get("sector") or "").strip()
+    if sector:
+        return sector
+    return str(detail.get("group_label") or "기타").strip() or "기타"
+
+
+def sector_sequence(portfolio: dict[str, Any] | None, details: list[dict[str, Any]]) -> list[str]:
+    """portfolio.json 종목 순서대로 업종 파트 순서를 정하고, 목록에 없는 업종은 뒤에 붙인다."""
+    order: list[str] = []
+    if portfolio:
+        for group_name, group, stock in iter_all_stocks(portfolio):
+            sector = str(stock.get("sector") or group.get("label") or group_name).strip() or "기타"
+            if sector not in order:
+                order.append(sector)
+    for detail in details:
+        sector = detail_sector(detail)
+        if sector not in order:
+            order.append(sector)
+    present = {detail_sector(detail) for detail in details}
+    return [sector for sector in order if sector in present]
+
+
+def _group_details_by_sector(
+    details: list[dict[str, Any]],
+    portfolio: dict[str, Any] | None,
+) -> list[tuple[str, list[dict[str, Any]]]]:
+    buckets: dict[str, list[dict[str, Any]]] = {}
+    for detail in details:
+        buckets.setdefault(detail_sector(detail), []).append(detail)
+    return [(sector, buckets[sector]) for sector in sector_sequence(portfolio, details)]
+
+
+def _stock_tag(detail: dict[str, Any]) -> str:
+    stock = detail.get("stock") or {}
+    name = str(stock.get("name") or stock.get("code") or "").strip()
+    return f"[{name}]"
+
+
+def _linked_names(detail: dict[str, Any]) -> list[str]:
+    names = [str(name).strip() for name in (detail.get("linked_names") or []) if str(name).strip()]
+    if names:
+        return names
+    out: list[str] = []
+    for part in str(detail.get("linked_text") or "").split("·"):
+        name = re.sub(r"\([^)]*\)\s*$", "", part).strip()
+        if name:
+            out.append(name)
     return out
 
 
-def _item_prefix(item: dict[str, Any]) -> str:
-    return "🚨 " if item.get("importance") == URGENT else ""
+def _related_tag(detail: dict[str, Any]) -> str:
+    related = detail.get("related") or {}
+    name = str(related.get("name") or related.get("key") or "").strip()
+    names = _linked_names(detail)
+    if names:
+        return f"[{name} → {'·'.join(names)}]"
+    return f"[{name}]"
 
 
-def _urgent_reason_text(items: list[dict[str, Any]]) -> str:
-    reasons: list[str] = []
-    for item in items:
-        if item.get("importance") != URGENT:
+# ---------------------------------------------------------------------------
+# 긴급 알림 — 한글 헤드라인 + 하이퍼링크 한 줄
+# ---------------------------------------------------------------------------
+
+def _urgent_item_line(tag: str, item: dict[str, Any], translations: dict[str, str]) -> Line:
+    if item.get("type") == "disclosure" or item.get("report_nm"):
+        headline = str(item.get("report_nm") or "").strip()
+        url = str(item.get("url") or "")
+    else:
+        headline = str(item.get("title") or "").strip()
+        url = str(item.get("link") or "")
+        translated = translations.get(item_key(item))
+        if translated:
+            headline = translated
+    headline = truncate_text(headline or "(제목 없음)", URGENT_HEADLINE_LIMIT)
+    html_line = f'• <b>{esc(tag)}</b> <a href="{esc_attr(url)}">{esc(headline)}</a>'
+    plain_line = f"• {tag} {headline} · {url}"
+    return html_line, plain_line
+
+
+def build_urgent_blocks(
+    stock_details: list[dict[str, Any]],
+    related_details: list[dict[str, Any]] | None,
+    now_kst_dt: datetime,
+    translations: dict[str, str] | None = None,
+) -> list[list[Line]]:
+    """긴급 알림: 원문 스니펫·긴급 사유·AI 분석 블록 없이 '한글 헤드라인 + 하이퍼링크' 한 줄씩만."""
+    related_details = related_details or []
+    translations = translations or {}
+    header: list[Line] = [("🚨 <b>[긴급]</b> 관심종목 속보", "🚨 [긴급] 관심종목 속보")]
+    bits = [f"{now_kst_dt.strftime('%Y-%m-%d %H:%M')} KST"]
+    if stock_details:
+        bits.append(f"관심 종목 {len(stock_details)}곳")
+    if related_details:
+        bits.append(f"관계회사 {len(related_details)}곳")
+    header.append(_text_line(" · ".join(bits)))
+    header.append(("", ""))
+    blocks: list[list[Line]] = [header]
+
+    for detail in stock_details:
+        tag = _stock_tag(detail)
+        lines = [
+            _urgent_item_line(tag, item, translations)
+            for item in list(detail.get("disclosures") or []) + list(detail.get("news") or [])
+        ]
+        if lines:
+            blocks.append(lines)
+    for detail in related_details:
+        tag = _related_tag(detail)
+        lines = [
+            _urgent_item_line(tag, item, translations)
+            for item in list(detail.get("disclosures") or []) + list(detail.get("news") or [])
+        ]
+        if lines:
+            blocks.append(lines)
+    return blocks
+
+
+# ---------------------------------------------------------------------------
+# 정기 요약 — 업종(파트)별 · 기업별 핵심 요약 + 인라인 하이퍼링크 + 선택적 시사점 1줄
+# ---------------------------------------------------------------------------
+
+_NORMAL_LINK_MARK_RE = re.compile(r"\[(\d+(?:\s*[,·/]\s*\d+)*)\]")
+_NORMAL_IMPLICATION_RE = re.compile(
+    r"^[↳→\s]*(?:[-•*·]\s*)?(?:주가\s*)?(?:관심\s*종목\s*)?시사점\s*[:：]\s*(.+)$"
+)
+
+
+def _clean_ai_line(raw: str) -> str:
+    line = str(raw or "").strip()
+    line = re.sub(r"^\s*[-•*·]+\s*", "", line)
+    return line.replace("**", "").strip()
+
+
+def parse_normal_ai_section(body: str) -> tuple[list[str], str | None]:
+    """정기 요약 AI 블록 본문 → (요약 줄 목록, 시사점 1줄 또는 None).
+
+    AI 가 쓴 `[1]` 같은 번호 마커는 그대로 두고 렌더링 때 실제 링크로 바꾼다.
+    """
+    summary: list[str] = []
+    implication: str | None = None
+    for raw in str(body or "").splitlines():
+        line = raw.strip()
+        if not line:
             continue
-        reason = str(item.get("importance_reason") or "중요도 높음")
-        if reason not in reasons:
-            reasons.append(reason)
-    return " · ".join(reasons)
+        # `[핵심 요약]` 같은 머리말은 건너뛴다.
+        if line.startswith("[") and line.endswith("]") and not re.search(r"\d", line):
+            continue
+        cleaned = _clean_ai_line(line)
+        if not cleaned:
+            continue
+        imp_match = _NORMAL_IMPLICATION_RE.match(cleaned)
+        if imp_match or cleaned.startswith("↳") or cleaned.startswith("→"):
+            text = imp_match.group(1).strip() if imp_match else cleaned.lstrip("↳→ ").strip()
+            text = text.lstrip("-•*· ").strip()
+            if text and compact_match(text) not in ("없음", "해당없음", "해당사항없음", "na"):
+                implication = text
+            continue
+        summary.append(cleaned)
+    return summary, implication
 
 
-def _detail_item_lines(
-    detail: dict[str, Any],
-    ai_section: str | None,
-    ai_expected: bool,
-    ai_global: str | None,
-) -> list[Line]:
-    """한 종목(또는 관계회사) 안의 공시·뉴스 + AI 분석 줄."""
+def _normal_link_entries(detail: dict[str, Any]) -> list[dict[str, Any]]:
+    """기업 detail 의 소식 목록을 [1]..[N] 번호·링크 라벨과 함께 정리한다(공시 먼저 → 뉴스)."""
+    entries: list[dict[str, Any]] = []
+    disclosures = list(detail.get("disclosures") or [])
+    news = list(detail.get("news") or [])
+    index = 0
+    for disc_index, disc in enumerate(disclosures, 1):
+        index += 1
+        entries.append(
+            {
+                "index": index,
+                "kind": "disclosure",
+                "label": "공시" if len(disclosures) == 1 else f"공시{disc_index}",
+                "url": str(disc.get("url") or ""),
+                "title": str(disc.get("report_nm") or "").strip(),
+            }
+        )
+    for news_index, item in enumerate(news, 1):
+        index += 1
+        entries.append(
+            {
+                "index": index,
+                "kind": "news",
+                "label": f"기사{news_index}",
+                "url": str(item.get("link") or ""),
+                "title": str(item.get("title") or "").strip(),
+            }
+        )
+    return entries
+
+
+def _substitute_link_marks(
+    raw_text: str,
+    entries: list[dict[str, Any]],
+    used: set[int],
+) -> tuple[str, str]:
+    """AI 요약문의 [1], [1, 2] 마커를 텔레그램 <a> 링크로 치환한다. 반환: (HTML, 일반텍스트)."""
+    by_index = {int(entry["index"]): entry for entry in entries}
+    html_parts: list[str] = []
+    plain_parts: list[str] = []
+    position = 0
+    for match in _NORMAL_LINK_MARK_RE.finditer(raw_text):
+        before = raw_text[position:match.start()]
+        html_parts.append(esc(before))
+        plain_parts.append(before)
+        numbers = [int(number) for number in re.findall(r"\d+", match.group(1))]
+        valid = [by_index[number] for number in numbers if number in by_index]
+        if not valid:
+            html_parts.append(esc(match.group(0)))
+            plain_parts.append(match.group(0))
+        else:
+            anchors: list[str] = []
+            plains: list[str] = []
+            for entry in valid:
+                used.add(int(entry["index"]))
+                anchors.append(f'<a href="{esc_attr(entry["url"])}">{esc(entry["label"])}</a>')
+                plains.append(f"{entry['label']} {entry['url']}")
+            html_parts.append(" ".join(anchors))
+            plain_parts.append("(" + ", ".join(plains) + ")")
+        position = match.end()
+    html_parts.append(esc(raw_text[position:]))
+    plain_parts.append(raw_text[position:])
+    return "".join(html_parts), "".join(plain_parts)
+
+
+def _normal_fallback_lines(detail: dict[str, Any]) -> list[Line]:
+    """AI 요약이 없을 때: 기업별 원문 제목 + 링크 목록."""
     lines: list[Line] = []
-    if detail["disclosures"]:
-        lines.append(("<b>[공시]</b>", "[공시]"))
-        for disc in detail["disclosures"]:
-            title = f"{_item_prefix(disc)}{fmt_dart_date(disc.get('rcept_dt'))} {disc['report_nm']}".strip()
-            url = str(disc.get("url") or "")
-            lines.append(
-                (
-                    f"• {esc(title)} · <a href=\"{esc_attr(url)}\">공시</a>",
-                    f"• {title} · {url}",
-                )
+    for entry in _normal_link_entries(detail):
+        kind = "공시" if entry["kind"] == "disclosure" else "기사"
+        title = truncate_text(entry["title"] or kind, NORMAL_TITLE_LIMIT)
+        lines.append(
+            (
+                f'  • {kind} · <a href="{esc_attr(entry["url"])}">{esc(title)}</a>',
+                f"  • {kind} · {title} · {entry['url']}",
             )
-    if detail["news"]:
-        lines.append(("<b>[뉴스]</b>", "[뉴스]"))
-        for news in detail["news"]:
-            source = str(news.get("source") or "")
-            when = fmt_kst(news["pub"], "%m/%d %H:%M")
-            meta = f"{source} · {when}" if source else when
-            title = f"{_item_prefix(news)}{news['title']}"
-            url = str(news.get("link") or "")
-            lines.append(
-                (
-                    f"• {esc(title)} ({esc(meta)}) · <a href=\"{esc_attr(url)}\">원문</a>",
-                    f"• {title} ({meta}) · {url}",
-                )
-            )
-            snippet = str(news.get("snippet") or "")
-            if snippet:
-                lines.append(_text_line(f"  ↳ {snippet}"))
-
-    if ai_section:
-        lines.append(("", ""))
-        lines.append(("🤖 <b>AI 분석</b>", "🤖 AI 분석"))
-        lines.extend(_ai_section_lines(ai_section))
-    elif ai_expected and not ai_global:
-        lines.append(_text_line("🤖 AI 분석: (이 블록은 분석 응답이 없습니다)"))
+        )
     return lines
 
 
-def build_alert_blocks(
-    selected: list[dict[str, Any]],
-    ai_sections: dict[str, str],
-    ai_global: str | None,
-    now_kst_dt: datetime,
-    header_notes: list[str],
-    ai_expected: bool = False,
-    related_selected: list[dict[str, Any]] | None = None,
-    urgent: bool = False,
-) -> list[list[Line]]:
-    """텔레그램 메시지를 블록(종목·관계회사 단위) 목록으로 만든다. 각 줄은 (HTML, 일반텍스트) 쌍."""
-    related_selected = related_selected or []
-    group_counts: dict[str, int] = {}
-    for detail in selected:
-        label = detail["group_label"]
-        group_counts[label] = group_counts.get(label, 0) + 1
-    group_summary = " · ".join(f"{label} {count}" for label, count in group_counts.items())
-
-    blocks: list[list[Line]] = []
-    if urgent:
-        header: list[Line] = [("🚨 <b>[긴급] 관심종목 속보</b>", "🚨 [긴급] 관심종목 속보")]
+def _normal_company_lines(detail: dict[str, Any], ai_body: str | None, related: bool = False) -> list[Line]:
+    entries = _normal_link_entries(detail)
+    tag = _related_tag(detail) if related else _stock_tag(detail)
+    summary, implication = parse_normal_ai_section(ai_body or "")
+    lines: list[Line] = []
+    if summary:
+        used: set[int] = set()
+        rendered: list[Line] = []
+        for idx, raw in enumerate(summary[:NORMAL_SUMMARY_MAX_LINES]):
+            html_text, plain_text = _substitute_link_marks(raw, entries, used)
+            if idx == 0:
+                rendered.append((f"• <b>{esc(tag)}</b> {html_text}", f"• {tag} {plain_text}"))
+            else:
+                rendered.append((f"  {html_text}", f"  {plain_text}"))
+        # AI 가 빠뜨린 번호는 요약 줄 끝에 링크를 자동 보충해 원문 링크가 절대 빠지지 않게 한다.
+        missing = [entry for entry in entries if int(entry["index"]) not in used]
+        if missing:
+            suffix_html = " · ".join(
+                f'<a href="{esc_attr(entry["url"])}">{esc(entry["label"])}</a>' for entry in missing
+            )
+            suffix_plain = " · ".join(f"{entry['label']} {entry['url']}" for entry in missing)
+            last_html, last_plain = rendered[-1]
+            rendered[-1] = (f"{last_html} · {suffix_html}", f"{last_plain} · {suffix_plain}")
+        lines.extend(rendered)
     else:
-        header = [("📈 <b>관심종목 공시·뉴스 알림</b>", "📈 관심종목 공시·뉴스 알림")]
+        lines.append((f"• <b>{esc(tag)}</b>", f"• {tag}"))
+        lines.extend(_normal_fallback_lines(detail))
+    if implication:
+        lines.append((f"  ↳ 시사점: {esc(implication)}", f"  ↳ 시사점: {implication}"))
+    return lines
 
-    summary_bits = []
-    if selected:
-        summary_bits.append(f"새 소식 {len(selected)}종목")
-        summary_bits.append(f"({group_summary})")
-    if related_selected:
-        if summary_bits:
-            summary_bits.append(f"· 관계회사 {len(related_selected)}곳")
-        else:
-            summary_bits.append(f"관계회사 {len(related_selected)}곳")
-    header.append(_text_line(f"{now_kst_dt.strftime('%Y-%m-%d %H:%M')} KST · " + " ".join(summary_bits)))
+
+def build_normal_blocks(
+    stock_details: list[dict[str, Any]],
+    related_details: list[dict[str, Any]] | None,
+    ai_sections: dict[str, str] | None,
+    now_kst_dt: datetime,
+    header_notes: list[str] | None = None,
+    portfolio: dict[str, Any] | None = None,
+) -> list[list[Line]]:
+    """정기 요약: 업종(파트)별 → 기업별 핵심 요약(문장 안 [n] 링크 치환) + 중요할 때만 시사점 1줄."""
+    related_details = related_details or []
+    ai_sections = ai_sections or {}
+    header_notes = header_notes or []
+    sectors = _group_details_by_sector(stock_details, portfolio)
+    total_items = sum(
+        len(detail.get("disclosures") or []) + len(detail.get("news") or [])
+        for detail in list(stock_details) + list(related_details)
+    )
+
+    header: list[Line] = [("📈 <b>관심종목 정기 요약</b>", "📈 관심종목 정기 요약")]
+    bits = [f"{now_kst_dt.strftime('%Y-%m-%d %H:%M')} KST"]
+    if sectors:
+        bits.append(f"{len(sectors)}개 부문")
+    if stock_details:
+        bits.append(f"{len(stock_details)}개 기업")
+    if related_details:
+        bits.append(f"관계회사 {len(related_details)}곳")
+    bits.append(f"소식 {total_items}건")
+    header.append(_text_line(" · ".join(bits)))
     for note in header_notes:
         header.append(_text_line(f"⚠️ {truncate_text(note, 200)}"))
-    blocks.append(header)
+    blocks: list[list[Line]] = [header]
 
-    for detail in selected:
-        stock = detail["stock"]
-        code = str(stock["code"])
-        name = str(stock.get("name") or code)
-        label = str(detail["group_label"])
-        block: list[Line] = [("", ""), _text_line(SEPARATOR)]
-        block.append((f"<b>■ {esc(name)} ({esc(code)})</b> · {esc(label)}", f"■ {name} ({code}) · {label}"))
-        reason = _urgent_reason_text(list(detail["disclosures"]) + list(detail["news"]))
-        if reason:
-            block.append(_text_line(f"🚨 긴급 사유: {reason}"))
-        block.extend(_detail_item_lines(detail, ai_sections.get(code), ai_expected, ai_global))
-        blocks.append(block)
+    def add_part(part_label: str, details: list[dict[str, Any]], is_related: bool) -> None:
+        for index, detail in enumerate(details):
+            key = str(detail["related"]["key"]) if is_related else str(detail["stock"]["code"])
+            block: list[Line] = [("", "")]
+            if index == 0:
+                block.append(_text_line(SEPARATOR))
+                block.append((f"<b>■ {esc(part_label)}</b>", f"■ {part_label}"))
+                block.append(("", ""))
+            block.extend(_normal_company_lines(detail, ai_sections.get(key), related=is_related))
+            blocks.append(block)
 
-    for detail in related_selected:
-        related = detail["related"]
-        key = str(related.get("key") or "")
-        name = str(related.get("name") or "")
-        relation = str(related.get("relation") or "관계사")
-        block = [("", ""), _text_line(SEPARATOR)]
-        block.append((f"🔗 <b>관계회사 · {esc(name)}</b> · {esc(relation)}", f"🔗 관계회사 · {name} · {relation}"))
-        linked = str(detail.get("linked_text") or "")
-        if linked:
-            block.append(_text_line(f"   → 영향 종목: {linked}"))
-        reason = _urgent_reason_text(list(detail["disclosures"]) + list(detail["news"]))
-        if reason:
-            block.append(_text_line(f"🚨 긴급 사유: {reason}"))
-        block.extend(_detail_item_lines(detail, ai_sections.get(key), ai_expected, ai_global))
-        blocks.append(block)
-
-    if ai_global:
-        block = [("", ""), _text_line(SEPARATOR), ("🤖 <b>AI 분석</b>", "🤖 AI 분석")]
-        block.extend(_ai_section_lines(ai_global))
-        blocks.append(block)
+    for sector, details in sectors:
+        add_part(sector, details, is_related=False)
+    if related_details:
+        add_part("관계회사", related_details, is_related=True)
 
     blocks.append(
         [
             ("", ""),
-            _text_line("※ AI 분석은 공시·뉴스 제목·요약을 바탕으로 한 참고용 해석이며 투자 권유가 아닙니다."),
+            _text_line("※ AI 요약은 공시·뉴스 제목을 바탕으로 한 참고용 정리이며 투자 권유가 아닙니다."),
         ]
     )
     return blocks
@@ -2541,6 +2793,7 @@ def group_details_from_items(
                     "linked_text": " · ".join(
                         f"{names[code]}({code})" if code in names else code for code in linked
                     ),
+                    "linked_names": [names.get(code, code) for code in linked],
                 }
                 related[company_id] = bucket
             (bucket["disclosures"] if is_disclosure else bucket["news"]).append(item)
@@ -2551,10 +2804,14 @@ def group_details_from_items(
             bucket = stocks.get(code)
             if bucket is None:
                 info = meta.get(code) or {}
+                stock_obj = info.get("stock") or {"name": item.get("name") or code, "code": code}
+                group_label = info.get("group_label") or item.get("group_label") or "직접 추가"
                 bucket = {
-                    "stock": info.get("stock") or {"name": item.get("name") or code, "code": code},
+                    "stock": stock_obj,
                     "group": info.get("group") or "custom",
-                    "group_label": info.get("group_label") or item.get("group_label") or "직접 추가",
+                    "group_label": group_label,
+                    # 업종 파트: sector 가 없으면(예: /add 로 추가한 종목) group.label 로 폴백
+                    "sector": str(stock_obj.get("sector") or group_label).strip() or group_label,
                     "disclosures": [],
                     "news": [],
                 }
@@ -2660,4 +2917,514 @@ def load_seen() -> dict[str, Any]:
     data.setdefault("last_alert", {})
     data.setdefault("initialized", False)
     data.setdefault("gemini_model", "")
-    data.setdefault
+    data.setdefault("pending_normal", [])
+    data.setdefault("last_normal_alert", "")
+    data.setdefault("related_last_fetch", "")
+    if not isinstance(data["gemini_model"], str):
+        data["gemini_model"] = ""
+    if not isinstance(data["pending_normal"], list):
+        data["pending_normal"] = []
+    if not isinstance(data["last_normal_alert"], str):
+        data["last_normal_alert"] = ""
+    if not isinstance(data["related_last_fetch"], str):
+        data["related_last_fetch"] = ""
+    if not isinstance(data["disclosures"], list):
+        data["disclosures"] = []
+    if not isinstance(data["news"], list):
+        data["news"] = []
+    if not isinstance(data["news_watermarks"], dict):
+        data["news_watermarks"] = {}
+    if not isinstance(data["last_alert"], dict):
+        data["last_alert"] = {}
+    return data
+
+
+# ---------------------------------------------------------------------------
+# 메인
+# ---------------------------------------------------------------------------
+
+def analyze_normal_with_ai(
+    stock_details: list[dict[str, Any]],
+    related_details: list[dict[str, Any]],
+    seen: dict[str, Any],
+) -> tuple[dict[str, str], list[str]]:
+    """정기 요약 AI 호출. 반환: (키별 요약 본문, 헤더 경고 목록)."""
+    ai_sections: dict[str, str] = {}
+    header_notes: list[str] = []
+    if not get_ai_provider():
+        header_notes.append("AI 요약 키 미설정 — 원문 제목과 링크로 표시합니다.")
+        return ai_sections, header_notes
+
+    GEMINI_STATE["remembered"] = str(seen.get("gemini_model") or "").strip()
+    if GEMINI_STATE["remembered"]:
+        log(f"지난 실행에서 성공한 Gemini 모델을 먼저 시도: {GEMINI_STATE['remembered']}")
+    try:
+        prompt = build_normal_ai_prompt(stock_details, related_details)
+        ai_text = call_ai(prompt)
+        valid_keys = {str(d["stock"]["code"]) for d in stock_details}
+        valid_keys |= {str(d["related"]["key"]) for d in related_details}
+        ai_sections = parse_ai_sections(ai_text, valid_keys)
+        if ai_sections:
+            missing = [
+                str(detail["stock"].get("name", detail["stock"]["code"]))
+                for detail in stock_details
+                if str(detail["stock"]["code"]) not in ai_sections
+            ]
+            missing += [
+                f"관계회사 {detail['related'].get('name')}"
+                for detail in related_details
+                if str(detail["related"].get("key")) not in ai_sections
+            ]
+            if missing:
+                header_notes.append(f"AI 요약이 없어 원문 제목으로 표시한 기업: {', '.join(missing)}")
+        elif str(ai_text or "").strip():
+            header_notes.append("AI 요약 응답을 기업별로 해석하지 못했습니다 — 원문 제목과 링크로 표시합니다.")
+        else:
+            header_notes.append("AI 요약 응답이 비어 있습니다 — 원문 제목과 링크로 표시합니다.")
+    except Exception as exc:
+        message = f"AI 요약 호출 실패: {str(exc)[:180]}"
+        log(message)
+        header_notes.append(message)
+        ai_sections = {}
+    if GEMINI_STATE.get("used"):
+        seen["gemini_model"] = GEMINI_STATE["used"]
+    return ai_sections, header_notes
+
+
+def main(now: datetime | None = None) -> int:
+    now_utc = now or datetime.now(UTC)
+    if now_utc.tzinfo is None:
+        now_utc = now_utc.replace(tzinfo=UTC)
+    now_utc = now_utc.astimezone(UTC)
+    now_kst_dt = now_utc.astimezone(KST)
+    dry_run = env_flag("DRY_RUN")
+    test_message = env_flag("TEST_MESSAGE")
+
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not dry_run and (not token or not chat_id):
+        log("환경변수 TELEGRAM_BOT_TOKEN 과 TELEGRAM_CHAT_ID 가 필요합니다.")
+        return 1
+
+    tg = Telegram(token, chat_id, dry_run=dry_run)
+    portfolio = load_portfolio()
+    seen = load_seen()
+    settings = portfolio["settings"]
+
+    # 1) 텔레그램 명령어 (/list, /add, /remove) 처리
+    if not dry_run:
+        process_telegram_commands(portfolio, seen, tg)
+
+    enabled = list(iter_enabled_stocks(portfolio))
+    total_enabled = len(enabled)
+    related_companies = iter_related_companies(portfolio) if settings.get("related_enabled", True) else []
+    names = stock_name_map(portfolio)
+    log(f"활성 종목 {total_enabled}개 · 관계회사 {len(related_companies)}곳 · 시작")
+
+    if total_enabled == 0 and not related_companies:
+        log("활성화된 종목·관계회사가 없습니다. portfolio.json 의 enabled 를 확인하세요.")
+        return 0
+
+    # 설정 상태 점검 (첫 실행/테스트 메시지와 알림 헤더에 표시)
+    config_warnings: list[str] = []
+    if settings.get("disclosures_enabled", True) and not os.environ.get("DART_API_KEY", "").strip():
+        config_warnings.append("DART_API_KEY 미설정 — 공시 조회를 건너뜁니다.")
+    if not get_ai_provider():
+        config_warnings.append("AI 분석 키(GEMINI_API_KEY 또는 OPENAI_API_KEY) 미설정 — AI 분석 없이 원문만 전달합니다.")
+
+    # 2) 첫 실행 또는 수동 테스트 알림
+    failed = False
+    first_start = not bool(seen.get("initialized", False))
+    if not dry_run and (test_message or first_start):
+        if test_message:
+            message = (
+                "🔔 테스트 알림입니다.\n"
+                f"관심종목 공시·뉴스 알림 봇 연결이 정상입니다. ({now_kst_dt.strftime('%Y-%m-%d %H:%M')} KST)\n"
+                f"모니터링 종목: {total_enabled}개 · 관계회사 {len(related_companies)}곳"
+            )
+        else:
+            group_bits = [
+                f"{group.get('label', name)} {count_stocks(group)}"
+                for name, group in portfolio["groups"].items()
+                if group.get("enabled", True) and count_stocks(group) > 0
+            ]
+            message = (
+                "✅ 관심종목 공시·뉴스 알림 봇이 시작되었습니다.\n"
+                f"모니터링 종목: {total_enabled}개 ({' · '.join(group_bits)})\n"
+                f"관계회사: {len(related_companies)}곳 (고객사·경쟁사·공급사)\n"
+                "긴급 소식(실적 쇼크·회계문제·계약취소·가이던스 하향·유상증자 등)은 시간대와 상관없이 바로,\n"
+                "일반 소식은 평일 09:00~18:00 (KST) 정기 창에 모아 알려드릴게요.\n"
+                "명령어: /list · /add 종목명 종목코드 · /remove 종목명"
+            )
+        for warning in config_warnings:
+            message += f"\n⚠️ {warning}"
+        if tg.send_plain(message):
+            seen["initialized"] = True
+            if not dry_run:
+                save_json(SEEN_PATH, seen)
+        else:
+            failed = True
+            log("시작/테스트 알림 전송 실패")
+
+    # 3) DART 공시 수집 (관심 종목 + 국내 상장 관계회사)
+    disclosures_by_code: dict[str, list[dict[str, Any]]] = {}
+    related_disclosures: list[dict[str, Any]] = []
+    if settings.get("disclosures_enabled", True):
+        dart_key = os.environ.get("DART_API_KEY", "").strip()
+        if dart_key:
+            try:
+                extra_codes = {str(c["stock_code"]) for c in related_companies if c.get("stock_code")}
+                corp_cache = ensure_corp_codes(enabled, dart_key, extra_codes)
+                disclosures_by_code, dart_errors = fetch_disclosures(dart_key, corp_cache, enabled, settings, now_kst_dt)
+                if dart_errors:
+                    log(f"DART 조회 오류 {len(dart_errors)}건 — 예: {dart_errors[0]}")
+                related_disclosures, rel_dart_errors = fetch_related_disclosures(
+                    dart_key, corp_cache, related_companies, settings, now_kst_dt
+                )
+                if rel_dart_errors:
+                    log(f"DART 조회 오류(관계회사) {len(rel_dart_errors)}건 — 예: {rel_dart_errors[0]}")
+            except Exception as exc:
+                log(f"DART 공시 조회 실패: {exc}")
+
+    # 4) 뉴스 수집 (관심 종목 + 관계회사)
+    news_by_code: dict[str, list[dict[str, Any]]] = {}
+    if settings.get("news_enabled", True):
+        try:
+            news_by_code, news_errors = fetch_all_news(enabled, settings, now_utc)
+            if news_errors:
+                log(f"뉴스 조회 오류 {len(news_errors)}건 — 예: {news_errors[0]}")
+                if len(news_errors) >= total_enabled:
+                    config_warnings.append("뉴스 RSS 조회가 모두 실패했습니다. 잠시 후 다시 시도해 주세요.")
+        except Exception as exc:
+            log(f"뉴스 수집 실패: {exc}")
+
+    related_news: list[dict[str, Any]] = []
+    if settings.get("news_enabled", True) and related_companies:
+        interval = int(settings.get("related_fetch_interval_minutes", 0) or 0)
+        last_fetch = parse_iso(seen.get("related_last_fetch"))
+        if interval > 0 and last_fetch is not None and (now_utc - last_fetch) < timedelta(minutes=interval):
+            log(f"관계회사 뉴스는 {interval}분 간격 설정 — 이번 실행은 건너뜁니다.")
+        else:
+            related_news, rel_news_errors = fetch_all_related_news(related_companies, settings, now_utc)
+            if rel_news_errors:
+                log(f"관계회사 뉴스 조회 오류 {len(rel_news_errors)}건 — 예: {rel_news_errors[0]}")
+            if interval > 0:
+                seen["related_last_fetch"] = now_utc.isoformat()
+
+    # 5) 새 항목만 선별하고 중요도를 분류
+    seen_disc = set(seen.get("disclosures", []))
+    seen_news = set(seen.get("news", []))
+    watermarks: dict[str, str] = dict(seen.get("news_watermarks", {}))
+    last_alert: dict[str, str] = dict(seen.get("last_alert", {}))
+
+    valid_codes = {str(stock["code"]) for _g, _grp, stock in iter_all_stocks(portfolio)}
+    valid_codes |= {"rel:" + str(c["id"]) for c in (portfolio.get("related_companies") or [])}
+    # 대기 큐는 '지금 수집 중인' 종목·관계회사 것만 유지한다(끄거나 삭제한 대상의 대기는 버린다).
+    queue_codes = {str(stock["code"]) for _g, _grp, stock in enabled}
+    queue_codes |= {"rel:" + str(c["id"]) for c in related_companies}
+    queue_entries = prune_pending_normal(
+        [entry for entry in (seen.get("pending_normal") or []) if isinstance(entry, dict)],
+        settings,
+        now_utc,
+        queue_codes,
+    )
+    seen["pending_normal"] = queue_entries
+    pending_keys = {str(entry.get("key") or "") for entry in queue_entries}
+
+    max_stocks = max(1, min(25, int(settings.get("max_stocks_per_run", 6))))
+    max_news = max(1, min(10, int(settings.get("max_news_per_stock", 3))))
+    max_disc = max(1, min(10, int(settings.get("max_disclosures_per_stock", 5))))
+    lookback_hours = max(1, min(168, int(settings.get("news_lookback_hours", 24))))
+    max_related = max(0, min(25, int(settings.get("max_related_per_run", 4))))
+    max_related_news = max(1, min(10, int(settings.get("max_related_news_per_company", 2))))
+
+    def news_is_new(item: dict[str, Any], code: str) -> bool:
+        key = item_key(item)
+        if key in pending_keys or str(item.get("hash")) in seen_news:
+            return False
+        watermark = parse_iso(watermarks.get(code))
+        cutoff = (watermark - timedelta(minutes=15)) if watermark else (now_utc - timedelta(hours=lookback_hours))
+        return item["pub"] >= cutoff
+
+    def disclosure_is_new(item: dict[str, Any]) -> bool:
+        return str(item.get("rcept_no")) not in seen_disc and item_key(item) not in pending_keys
+
+    stock_items: list[dict[str, Any]] = []
+    for group_name, group, stock in enabled:
+        code = str(stock["code"])
+        group_label = str(group.get("label", group_name))
+        for disc in disclosures_by_code.get(code, []):
+            if not disclosure_is_new(disc):
+                continue
+            disc["group_label"] = group_label
+            apply_importance(disc, settings)
+            stock_items.append(disc)
+        for news in news_by_code.get(code, []):
+            if not news_is_new(news, code):
+                continue
+            news["group_label"] = group_label
+            apply_importance(news, settings)
+            stock_items.append(news)
+
+    related_items: list[dict[str, Any]] = []
+    for company in related_companies:
+        company_code = "rel:" + str(company["id"])
+        for disc in related_disclosures:
+            if str(disc.get("related_id")) != str(company["id"]) or not disclosure_is_new(disc):
+                continue
+            apply_importance(disc, settings)
+            related_items.append(disc)
+        for news in related_news:
+            if str(news.get("related_id")) != str(company["id"]) or not news_is_new(news, company_code):
+                continue
+            apply_importance(news, settings)
+            related_items.append(news)
+
+    urgent_items = [item for item in stock_items + related_items if item.get("importance") == URGENT]
+    normal_items = [item for item in stock_items + related_items if item.get("importance") != URGENT]
+    log(f"새 소식 {len(stock_items) + len(related_items)}건 — 긴급 {len(urgent_items)}건 · 일반 {len(normal_items)}건")
+
+    # 6) 긴급: 시간대와 무관하게 즉시 발송
+    urgent_ok = True
+    urgent_stock_details: list[dict[str, Any]] = []
+    urgent_related_details: list[dict[str, Any]] = []
+    if urgent_items:
+        urgent_stock_details, urgent_related_details = group_details_from_items(urgent_items, portfolio, settings)
+        urgent_stock_details, urgent_related_details, _urgent_dropped = dedupe_detail_titles(
+            urgent_stock_details, urgent_related_details
+        )
+        urgent_stock_details = [
+            cap_detail_items(detail, max_news, max_disc)
+            for detail in order_stock_details(urgent_stock_details, portfolio, last_alert)
+        ][:25]
+        urgent_related_details = [
+            cap_detail_items(detail, max_related_news, max_disc)
+            for detail in order_related_details(urgent_related_details, last_alert)
+        ][: max(1, max_related * 3)]
+
+        GEMINI_STATE["remembered"] = str(seen.get("gemini_model") or "").strip()
+        translations = translate_urgent_headlines(urgent_items)
+        if GEMINI_STATE.get("used"):
+            seen["gemini_model"] = GEMINI_STATE["used"]
+        blocks = build_urgent_blocks(
+            urgent_stock_details,
+            urgent_related_details,
+            now_kst_dt,
+            translations,
+        )
+        chunks = pack_blocks(blocks)
+        log(
+            f"[긴급] 종목 {len(urgent_stock_details)}개 · 관계회사 {len(urgent_related_details)}곳 "
+            f"— 메시지 {len(chunks)}건 즉시 발송"
+        )
+        urgent_ok = tg.send_rich(chunks)
+        if not urgent_ok:
+            failed = True
+            log("긴급 알림 전송 실패 — 다음 실행에서 다시 시도합니다.")
+
+    # 7) 일반: 대기 큐에 넣고, 평일 09:00~18:00 정기 창이면 함께 발송
+    queued_count = 0
+    if normal_items:
+        queued_count = queue_normal_items(seen, normal_items, settings, now_utc, queue_codes)
+        log(
+            f"일반 소식 {len(normal_items)}건 중 {queued_count}건을 대기 큐에 저장 "
+            f"(대기 {len(seen['pending_normal'])}건)"
+        )
+
+    window_open, window_reason = normal_window_state(
+        now_kst_dt, parse_iso(seen.get("last_normal_alert")), settings
+    )
+    normal_ok = True
+    flushed_display_keys: set[str] = set()
+    flushed_items: list[dict[str, Any]] = []
+    if window_open and seen["pending_normal"]:
+        batch_entries = list(seen["pending_normal"])
+        batch_items = [deserialize_pending_item(entry) for entry in batch_entries]
+        normal_stocks, normal_related = group_details_from_items(batch_items, portfolio, settings)
+        normal_stocks, normal_related, deduped_items = dedupe_detail_titles(normal_stocks, normal_related)
+        normal_stocks = [
+            cap_detail_items(detail, max_news, max_disc)
+            for detail in order_stock_details(normal_stocks, portfolio, last_alert)
+        ][:max_stocks]
+        normal_related = [
+            cap_detail_items(detail, max_related_news, max_disc)
+            for detail in order_related_details(normal_related, last_alert)
+        ][:max_related] if max_related else []
+
+        shown_items: list[dict[str, Any]] = []
+        for detail in normal_stocks + normal_related:
+            shown_items.extend(detail["disclosures"])
+            shown_items.extend(detail["news"])
+        flushed_items = shown_items + list(deduped_items)
+        flushed_display_keys = {item_key(item) for item in flushed_items}
+
+        if shown_items or deduped_items:
+            older_count = 0
+            for entry in batch_entries:
+                if str(entry.get("key") or "") not in flushed_display_keys:
+                    continue
+                queued_at = parse_iso(entry.get("queued_at"))
+                if queued_at is not None and queued_at < now_utc - timedelta(minutes=30):
+                    older_count += 1
+            header_notes = [f"업무 시간 외에 모아 둔 소식 {older_count}건을 함께 보냅니다."] if older_count else []
+            if settings.get("disclosures_enabled", True) and not os.environ.get("DART_API_KEY", "").strip():
+                header_notes.append("DART_API_KEY 미설정 — 공시 조회를 건너뜁니다.")
+
+            ai_sections, ai_notes = analyze_normal_with_ai(
+                normal_stocks, normal_related, seen
+            )
+            blocks = build_normal_blocks(
+                normal_stocks,
+                normal_related,
+                ai_sections,
+                now_kst_dt,
+                header_notes + ai_notes,
+                portfolio=portfolio,
+            )
+            chunks = pack_blocks(blocks)
+            log(
+                f"[일반] 정기 창({window_reason}) — 종목 {len(normal_stocks)}개 · "
+                f"관계회사 {len(normal_related)}곳 · 메시지 {len(chunks)}건 발송"
+            )
+            normal_ok = tg.send_rich(chunks)
+            if normal_ok:
+                remaining = [
+                    entry for entry in batch_entries if str(entry.get("key") or "") not in flushed_display_keys
+                ]
+                seen["pending_normal"] = remaining
+                seen["last_normal_alert"] = now_utc.isoformat()
+                log(f"정기 발송 완료 — 대기 큐 {len(remaining)}건 남음")
+            else:
+                failed = True
+                log("일반 알림 전송 실패 — 대기 큐를 그대로 두고 다음 창에서 다시 시도합니다.")
+    elif window_open:
+        log(f"정기 창({window_reason})이지만 대기 중인 일반 소식이 없습니다.")
+    else:
+        log(
+            f"일반 소식은 지금 보내지 않습니다({window_reason}) — 대기 {len(seen['pending_normal'])}건"
+        )
+
+    # 8) 처리 상태 저장
+    new_rcepts: list[str] = []
+    new_hashes: list[str] = []
+
+    def mark_processed(items: list[dict[str, Any]]) -> None:
+        for item in items:
+            if item.get("type") == "disclosure":
+                rcept = str(item.get("rcept_no") or "")
+                if rcept:
+                    new_rcepts.append(rcept)
+            else:
+                digest = str(item.get("hash") or "")
+                if digest:
+                    new_hashes.append(digest)
+
+    def advance_watermarks(items: list[dict[str, Any]]) -> None:
+        for item in items:
+            if item.get("type") != "news":
+                continue
+            code = str(item.get("code") or "")
+            pub = item.get("pub")
+            if not code or not isinstance(pub, datetime):
+                continue
+            current = parse_iso(watermarks.get(code))
+            if current is None or pub > current:
+                watermarks[code] = pub.isoformat()
+
+    def touch_last_alert(details: list[dict[str, Any]]) -> None:
+        for detail in details:
+            if "stock" in detail:
+                code = str(detail["stock"]["code"])
+            else:
+                code = "rel:" + str(detail["related"]["id"])
+            last_alert[code] = now_utc.isoformat()
+
+    if urgent_ok and urgent_items:
+        mark_processed(urgent_items)
+        advance_watermarks(urgent_items)
+        touch_last_alert(urgent_stock_details + urgent_related_details)
+
+    if flushed_items and normal_ok:
+        mark_processed(flushed_items)
+        advance_watermarks(flushed_items)
+        touch_last_alert(normal_stocks + normal_related)
+
+    # 일반 소식을 큐에 넣었거나 큐에서 발송했으면 워터마크를 진행시켜 같은 기사를 다시 잡지 않는다.
+    if normal_items or flushed_display_keys:
+        advance_watermarks(normal_items)
+
+    max_seen = max(100, int(settings.get("max_seen_items", 3000)))
+    seen["disclosures"] = cap_list(list(seen.get("disclosures", [])) + new_rcepts, max_seen)
+    seen["news"] = cap_list(list(seen.get("news", [])) + new_hashes, max_seen)
+    seen["news_watermarks"] = {key: value for key, value in watermarks.items() if key in valid_codes}
+    seen["last_alert"] = {key: value for key, value in last_alert.items() if key in valid_codes}
+    seen["pending_normal"] = prune_pending_normal(
+        [entry for entry in (seen.get("pending_normal") or []) if isinstance(entry, dict)],
+        settings,
+        now_utc,
+        queue_codes,
+    )
+    seen["initialized"] = True
+
+    if dry_run:
+        log("[DRY RUN] 상태 파일은 변경하지 않았습니다.")
+        return 0
+    save_json(SEEN_PATH, seen)
+    log(
+        f"실행 완료 · 긴급 {len(urgent_items)}건 · 일반 대기 {len(seen['pending_normal'])}건 · seen 상태 저장"
+    )
+    return 1 if failed else 0
+
+
+def run_loop(
+    interval_seconds: int = 120,
+    max_runs: int | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    """연속 실행 모드: interval_seconds 간격으로 main() 을 반복한다."""
+    interval_seconds = max(1, int(interval_seconds))
+    runs = 0
+    while True:
+        started = time.monotonic()
+        try:
+            main()
+        except KeyboardInterrupt:
+            log("연속 실행을 중지합니다.")
+            return 0
+        except Exception as exc:
+            log(f"실행 중 처리하지 못한 오류: {exc}")
+        runs += 1
+        if max_runs is not None and runs >= max_runs:
+            return 0
+        wait = max(1.0, interval_seconds - (time.monotonic() - started))
+        log(f"{wait:.0f}초 후 다시 확인합니다. (연속 실행 {runs}회)")
+        try:
+            sleep(wait)
+        except KeyboardInterrupt:
+            log("연속 실행을 중지합니다.")
+            return 0
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="관심종목 공시·뉴스 텔레그램 알림 봇")
+    parser.add_argument("--loop", action="store_true", help="종료하지 않고 반복 실행 (개인 PC/서버용)")
+    parser.add_argument("--interval", type=int, default=120, help="--loop 실행 간격(초), 기본 120")
+    parser.add_argument("--max-runs", type=int, default=0, help="--loop 최대 실행 횟수 (0=무제한, 시험용)")
+    parser.add_argument("--dry-run", action="store_true", help="텔레그램으로 보내지 않고 화면에만 출력")
+    parser.add_argument("--test-message", action="store_true", help="봇 연결 테스트 알림을 함께 전송")
+    return parser.parse_args(argv)
+
+
+def cli(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    if args.dry_run:
+        os.environ["DRY_RUN"] = "true"
+    if args.test_message:
+        os.environ["TEST_MESSAGE"] = "true"
+    if args.loop:
+        return run_loop(args.interval, args.max_runs or None)
+    return main()
+
+
+if __name__ == "__main__":
+    sys.exit(cli())
