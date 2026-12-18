@@ -1,149 +1,243 @@
 {
-  "_readme": "관심 종목 설정 파일입니다. GitHub 웹에서 이 파일을 직접 고치거나(연필 아이콘 → 수정 → Commit), 텔레그램에서 /add · /remove · /list 명령으로 바꿀 수 있습니다. 종목별로 끄려면 stocks[].enabled 를 false, 그룹 전체를 끄려면 groups.<그룹>.enabled 를 false 로 바꾸세요.",
-  "_related_readme": "related_companies 는 보유·관심 종목과 연결된 고객사·경쟁사·공급사 목록입니다. 항목 하나를 추가할 때: name(표시 이름) · query(뉴스 검색어, 해외 기업은 영문) · relation(고객사/경쟁사/공급사) · linked_stocks(영향을 받는 관심 종목코드) · search_lang(ko/en/both) 를 적으면 됩니다. 국내 상장사면 stock_code(6자리)를 넣어 DART 공시까지 함께 확인합니다. 종목 쪽에 \"related\": [\"nvidia\"] 처럼 적어도 연결됩니다.",
+  "_readme": "관심 종목 설정 파일입니다. GitHub 웹에서 이 파일을 직접 고치거나(연필 아이콘 → 수정 → Commit), 텔레그램에서 /add · /remove · /list 명령으로 바꿀 수 있습니다. 종목별로 끄려면 stocks[].enabled 를 false, 그룹 전체를 끄려면 groups.<그룹>.enabled 를 false 로 바꾸세요. 미국 종목은 market: US · search_lang: en(또는 both)으로 두면 영문(또는 한·영) Google News 를 검색하고 DART 공시는 건너뜁니다. query(검색어) · aliases(제목 매칭 별칭) · exclude_keywords(제목에 있으면 제외할 말)를 쓸 수 있습니다.",
+  "_related_readme": "related_companies 는 보유·관심 종목과 연결된 고객사·경쟁사·공급사 목록입니다. 항목 하나를 추가할 때: name(표시 이름) · query(뉴스 검색어, 해외 기업은 영문) · relation(고객사/경쟁사/공급사) · linked_stocks(영향을 받는 관심 종목코드·티커) · search_lang(ko/en/both) 를 적으면 됩니다. 국내 상장사면 stock_code(6자리)를 넣어 DART 공시까지 함께 확인합니다. 종목 쪽에 \"related\": [\"nvidia\"] 처럼 적어도 연결됩니다.",
   "groups": {
     "core": {
-      "label": "최우선 관심",
+      "label": "한국 반도체·전력·인프라",
       "enabled": true,
       "stocks": [
         {
-          "name": "삼성전자",
-          "code": "005930",
-          "enabled": true
-        },
-        {
           "name": "SK하이닉스",
           "code": "000660",
+          "market": "KR",
           "enabled": true,
           "aliases": ["SK하이닉스", "하이닉스"]
         },
         {
+          "name": "삼성전자",
+          "code": "005930",
+          "market": "KR",
+          "enabled": true
+        },
+        {
           "name": "심텍",
           "code": "222800",
+          "market": "KR",
           "enabled": true,
           "exclude_terms": ["심텍홀딩스"]
         },
         {
           "name": "유니퀘스트",
           "code": "077500",
+          "market": "KR",
           "enabled": true
+        },
+        {
+          "name": "동원파츠",
+          "code": "0162D0",
+          "market": "KR",
+          "enabled": true,
+          "aliases": ["동원파츠"],
+          "note": "반도체 전공정 장비용 정밀부품(샤워헤드·챔버부품). 2026-11-10 코스닥 신규 상장. 종목코드 0162D0(영문 포함 6자리)이라 DART 공시 조회 대상에 포함."
+        },
+        {
+          "name": "삼성E&A",
+          "code": "028050",
+          "market": "KR",
+          "enabled": true,
+          "aliases": ["삼성E&A", "삼성엔지니어링"]
+        },
+        {
+          "name": "현대건설",
+          "code": "000720",
+          "market": "KR",
+          "enabled": true,
+          "exclude_terms": ["현대건설기계"]
         },
         {
           "name": "HD현대일렉트릭",
           "code": "267260",
+          "market": "KR",
           "enabled": true,
           "aliases": ["HD현대일렉트릭", "현대일렉트릭"]
         },
         {
-          "name": "두산에너빌리티",
-          "code": "034020",
-          "enabled": true,
-          "aliases": ["두산에너빌리티", "두산에너빌"]
-        },
-        {
           "name": "HD건설기계",
           "code": "267270",
+          "market": "KR",
           "enabled": true,
           "aliases": ["HD건설기계", "현대건설기계"],
           "note": "2026-01-01 HD현대인프라코어를 흡수합병하고 HD현대건설기계에서 HD건설기계로 사명 변경. 종목코드는 267270 그대로 유지."
         },
         {
-          "name": "현대건설",
-          "code": "000720",
+          "name": "두산에너빌리티",
+          "code": "034020",
+          "market": "KR",
           "enabled": true,
-          "exclude_terms": ["현대건설기계"]
-        },
-        {
-          "name": "삼성E&A",
-          "code": "028050",
-          "enabled": true,
-          "aliases": ["삼성E&A", "삼성엔지니어링"]
+          "aliases": ["두산에너빌리티", "두산에너빌"]
         }
       ]
     },
-    "sub_materials": {
-      "label": "메모리 소부장",
+    "kr_other": {
+      "label": "한국 자동차·화장품·에스테틱·식품",
       "enabled": true,
       "stocks": [
         {
-          "name": "원익IPS",
-          "code": "240810",
+          "name": "현대모비스",
+          "code": "012330",
+          "market": "KR",
           "enabled": true
         },
         {
-          "name": "유진테크",
-          "code": "084370",
+          "name": "기아",
+          "code": "000270",
+          "market": "KR",
           "enabled": true
         },
         {
-          "name": "주성엔지니어링",
-          "code": "036930",
+          "name": "코스메카코리아",
+          "code": "241710",
+          "market": "KR",
           "enabled": true
         },
         {
-          "name": "피에스케이",
-          "code": "319660",
+          "name": "파마리서치",
+          "code": "214450",
+          "market": "KR",
           "enabled": true
         },
         {
-          "name": "HPSP",
-          "code": "403870",
+          "name": "삼양식품",
+          "code": "003230",
+          "market": "KR",
           "enabled": true
+        }
+      ]
+    },
+    "us_stocks": {
+      "label": "미국",
+      "enabled": true,
+      "stocks": [
+        {
+          "name": "Alphabet",
+          "code": "GOOGL",
+          "market": "US",
+          "search_lang": "en",
+          "query": "Alphabet",
+          "aliases": ["Alphabet", "Google", "Alphabet Inc", "GOOGL", "구글", "알파벳"],
+          "exclude_keywords": ["price target", "stock forecast", "주가 전망", "목표주가"],
+          "enabled": true,
+          "note": "Alphabet Inc. Class A (NASDAQ: GOOGL). 검색어 Alphabet / Google."
         },
         {
-          "name": "한미반도체",
-          "code": "042700",
-          "enabled": true
+          "name": "Microsoft",
+          "code": "MSFT",
+          "market": "US",
+          "search_lang": "en",
+          "query": "Microsoft",
+          "aliases": ["Microsoft", "MSFT", "마이크로소프트"],
+          "exclude_keywords": ["price target", "stock forecast", "주가 전망", "목표주가"],
+          "enabled": true,
+          "note": "Microsoft Corporation (NASDAQ: MSFT)."
         },
         {
-          "name": "이오테크닉스",
-          "code": "039030",
-          "enabled": true
+          "name": "Uber",
+          "code": "UBER",
+          "market": "US",
+          "search_lang": "en",
+          "query": "Uber",
+          "aliases": ["Uber", "Uber Technologies", "UBER", "우버"],
+          "exclude_keywords": ["price target", "stock forecast", "주가 전망", "목표주가"],
+          "enabled": true,
+          "note": "Uber Technologies, Inc. (NYSE: UBER)."
         },
         {
-          "name": "리노공업",
-          "code": "058470",
-          "enabled": true
+          "name": "TSMC",
+          "code": "TSM",
+          "market": "US",
+          "search_lang": "en",
+          "query": "TSMC",
+          "aliases": ["TSMC", "Taiwan Semiconductor", "TSM", "타이완반도체"],
+          "exclude_keywords": ["price target", "stock forecast", "주가 전망", "목표주가"],
+          "enabled": true,
+          "note": "Taiwan Semiconductor Manufacturing Co. (NYSE: TSM). TSMC는 통칭이며 실제 NYSE 티커는 TSM."
         },
         {
-          "name": "테크윙",
-          "code": "089030",
-          "enabled": true
+          "name": "NVIDIA",
+          "code": "NVDA",
+          "market": "US",
+          "search_lang": "en",
+          "query": "NVIDIA",
+          "aliases": ["NVIDIA", "NVDA", "엔비디아"],
+          "exclude_keywords": ["price target", "stock forecast", "주가 전망", "목표주가"],
+          "enabled": true,
+          "note": "NVIDIA Corporation (NASDAQ: NVDA)."
         },
         {
-          "name": "ISC",
-          "code": "095340",
-          "enabled": true
+          "name": "STMicroelectronics",
+          "code": "STM",
+          "market": "US",
+          "search_lang": "en",
+          "query": "STMicroelectronics",
+          "aliases": ["STMicroelectronics", "STMicro", "STM", "ST마이크로일렉트로닉스"],
+          "exclude_keywords": ["price target", "stock forecast", "주가 전망", "목표주가"],
+          "enabled": true,
+          "note": "STMicroelectronics N.V. (NYSE: STM)."
         },
         {
-          "name": "동진쎄미켐",
-          "code": "005290",
-          "enabled": true
+          "name": "Berkshire Hathaway",
+          "code": "BRK.B",
+          "market": "US",
+          "search_lang": "en",
+          "query": "Berkshire Hathaway",
+          "aliases": ["Berkshire Hathaway", "Berkshire", "BRK.B", "BRK-B", "버크셔해서웨이"],
+          "exclude_keywords": ["price target", "stock forecast", "주가 전망", "목표주가"],
+          "enabled": true,
+          "note": "Berkshire Hathaway Inc. Class B (NYSE: BRK.B; Yahoo Finance 등에서는 BRK-B 표기)."
         },
         {
-          "name": "솔브레인",
-          "code": "357780",
-          "enabled": true
+          "name": "Vistra",
+          "code": "VST",
+          "market": "US",
+          "search_lang": "en",
+          "query": "Vistra",
+          "aliases": ["Vistra", "VST", "비스트라"],
+          "exclude_keywords": ["price target", "stock forecast", "주가 전망", "목표주가"],
+          "enabled": true,
+          "note": "Vistra Corp. (NYSE: VST) — 발전·전력 소매."
         },
         {
-          "name": "하나머티리얼즈",
-          "code": "166090",
-          "enabled": true
+          "name": "Vertiv",
+          "code": "VRT",
+          "market": "US",
+          "search_lang": "en",
+          "query": "Vertiv",
+          "aliases": ["Vertiv", "VRT", "버티브"],
+          "exclude_keywords": ["price target", "stock forecast", "주가 전망", "목표주가"],
+          "enabled": true,
+          "note": "Vertiv Holdings Co (NYSE: VRT) — 데이터센터 전력·냉각 인프라."
         },
         {
-          "name": "티씨케이",
-          "code": "064760",
-          "enabled": true
+          "name": "McDonald's",
+          "code": "MCD",
+          "market": "US",
+          "search_lang": "en",
+          "query": "McDonald's",
+          "aliases": ["McDonald's", "McDonalds", "MCD", "맥도날드"],
+          "exclude_keywords": ["price target", "stock forecast", "주가 전망", "목표주가"],
+          "enabled": true,
+          "note": "McDonald's Corporation (NYSE: MCD)."
         },
         {
-          "name": "원익QnC",
-          "code": "074600",
-          "enabled": true
-        },
-        {
-          "name": "디엔에프",
-          "code": "092070",
-          "enabled": true
+          "name": "Lennar",
+          "code": "LEN",
+          "market": "US",
+          "search_lang": "en",
+          "query": "Lennar",
+          "aliases": ["Lennar", "LEN", "레나"],
+          "exclude_keywords": ["price target", "stock forecast", "주가 전망", "목표주가"],
+          "enabled": true,
+          "note": "Lennar Corporation (NYSE: LEN)."
         }
       ]
     },
@@ -155,48 +249,15 @@
   },
   "related_companies": [
     {
-      "id": "nvidia",
-      "name": "엔비디아",
-      "query": "NVIDIA",
-      "aliases": ["NVIDIA", "엔비디아"],
-      "relation": "고객사",
-      "linked_stocks": ["005930", "000660", "042700", "403870"],
-      "search_lang": "both",
-      "exclude_keywords": ["price target", "stock forecast", "주가 전망", "목표주가"],
-      "note": "AI 서버·HBM 수요처. 삼성전자·SK하이닉스의 메모리, 한미반도체·HPSP 장비 수요와 직결."
-    },
-    {
       "id": "micron",
       "name": "마이크론",
       "query": "Micron",
       "aliases": ["Micron", "마이크론"],
       "relation": "고객사·경쟁사",
-      "linked_stocks": ["005930", "000660", "240810", "042700", "403870"],
+      "linked_stocks": ["005930", "000660", "NVDA", "222800"],
       "search_lang": "both",
       "exclude_keywords": ["price target", "stock forecast", "주가 전망", "목표주가"],
-      "note": "메모리 3사 중 하나. 소부장에는 고객사, 삼성전자·SK하이닉스에는 경쟁사."
-    },
-    {
-      "id": "tsmc",
-      "name": "TSMC",
-      "query": "TSMC",
-      "aliases": ["TSMC", "타이완반도체", "Taiwan Semiconductor"],
-      "relation": "고객사·경쟁사",
-      "linked_stocks": ["005930", "042700", "058470"],
-      "search_lang": "both",
-      "exclude_keywords": ["price target", "stock forecast", "주가 전망", "목표주가"],
-      "note": "파운드리 고객사(장비·부품)이자 삼성전자 파운드리의 경쟁사."
-    },
-    {
-      "id": "microsoft",
-      "name": "마이크로소프트",
-      "query": "Microsoft",
-      "aliases": ["Microsoft", "마이크로소프트", "MS"],
-      "relation": "고객사",
-      "linked_stocks": ["005930", "000660"],
-      "search_lang": "en",
-      "exclude_keywords": ["price target", "stock forecast"],
-      "note": "데이터센터·AI 설비투자(CAPEX) 확대 여부가 메모리 수요에 직결."
+      "note": "메모리 3사 중 하나. 삼성전자·SK하이닉스에는 경쟁사, 엔비디아에는 HBM 공급사, 심텍에는 패키지기판 고객사."
     },
     {
       "id": "apple",
@@ -204,21 +265,10 @@
       "query": "Apple",
       "aliases": ["Apple", "애플"],
       "relation": "고객사",
-      "linked_stocks": ["005930"],
+      "linked_stocks": ["005930", "TSM"],
       "search_lang": "en",
       "exclude_keywords": ["price target", "stock forecast"],
-      "note": "삼성전자 부품·파운드리 고객사."
-    },
-    {
-      "id": "alphabet",
-      "name": "구글",
-      "query": "Google",
-      "aliases": ["Google", "Alphabet", "구글", "알파벳"],
-      "relation": "고객사",
-      "linked_stocks": ["005930", "000660"],
-      "search_lang": "en",
-      "exclude_keywords": ["price target", "stock forecast"],
-      "note": "TPU·데이터센터 투자 확대 시 메모리 수요처."
+      "note": "삼성전자 부품·파운드리 고객사이자 TSMC 최대 고객사."
     },
     {
       "id": "meta",
@@ -226,10 +276,10 @@
       "query": "Meta Platforms",
       "aliases": ["Meta Platforms", "Meta", "메타"],
       "relation": "고객사",
-      "linked_stocks": ["005930", "000660"],
+      "linked_stocks": ["005930", "000660", "NVDA", "TSM"],
       "search_lang": "en",
       "exclude_keywords": ["price target", "stock forecast"],
-      "note": "AI 서버·HBM 대형 수요처."
+      "note": "AI 서버·HBM·GPU 대형 수요처. 데이터센터 투자 확대가 메모리·파운드리 수요로 이어짐."
     },
     {
       "id": "amazon",
@@ -237,10 +287,10 @@
       "query": "Amazon",
       "aliases": ["Amazon", "AWS", "아마존"],
       "relation": "고객사",
-      "linked_stocks": ["005930", "000660"],
+      "linked_stocks": ["005930", "000660", "267260", "VRT", "VST"],
       "search_lang": "en",
       "exclude_keywords": ["price target", "stock forecast"],
-      "note": "AWS 데이터센터 투자 → 메모리·전력기기 수요."
+      "note": "AWS 데이터센터 투자 → 메모리·전력기기·데이터센터 전력·냉각 수요."
     },
     {
       "id": "broadcom",
@@ -248,10 +298,10 @@
       "query": "Broadcom",
       "aliases": ["Broadcom", "브로드컴"],
       "relation": "고객사",
-      "linked_stocks": ["005930", "000660"],
+      "linked_stocks": ["005930", "000660", "TSM"],
       "search_lang": "en",
       "exclude_keywords": ["price target", "stock forecast"],
-      "note": "AI ASIC·네트워크 칩 수요처. HBM 탑재량과 직결."
+      "note": "AI ASIC·네트워크 칩 수요처(HBM)이자 TSMC 파운드리 고객사."
     },
     {
       "id": "asml",
@@ -259,7 +309,7 @@
       "query": "ASML",
       "aliases": ["ASML", "에이에스엠엘"],
       "relation": "공급사",
-      "linked_stocks": ["005930", "000660"],
+      "linked_stocks": ["005930", "000660", "TSM"],
       "search_lang": "en",
       "exclude_keywords": ["price target", "stock forecast"],
       "note": "노광장비 공급사. 장비 발주·출하 계획이 설비투자 사이클의 선행 지표."
@@ -270,10 +320,10 @@
       "query": "Tokyo Electron",
       "aliases": ["Tokyo Electron", "도쿄일렉트론"],
       "relation": "공급사·경쟁사",
-      "linked_stocks": ["005930", "000660", "240810", "319660"],
+      "linked_stocks": ["005930", "000660"],
       "search_lang": "en",
       "exclude_keywords": ["price target", "stock forecast"],
-      "note": "전공정 장비 공급사이자 국내 장비사의 경쟁사."
+      "note": "전공정 장비 공급사이자 국내 장비·부품사의 경쟁사."
     },
     {
       "id": "lam_research",
@@ -281,7 +331,7 @@
       "query": "Lam Research",
       "aliases": ["Lam Research", "램리서치"],
       "relation": "공급사",
-      "linked_stocks": ["005930", "000660", "240810", "084370"],
+      "linked_stocks": ["005930", "000660"],
       "search_lang": "en",
       "exclude_keywords": ["price target", "stock forecast"],
       "note": "식각·증착 장비 공급사. 메모리 설비투자 사이클 지표."
@@ -292,7 +342,7 @@
       "query": "Applied Materials",
       "aliases": ["Applied Materials", "어플라이드머티어리얼즈"],
       "relation": "공급사",
-      "linked_stocks": ["005930", "000660", "036930"],
+      "linked_stocks": ["005930", "000660"],
       "search_lang": "en",
       "exclude_keywords": ["price target", "stock forecast"],
       "note": "증착·CMP 장비 공급사."
@@ -303,7 +353,7 @@
       "query": "KLA Corp",
       "aliases": ["KLA", "KLA Corp", "케이엘에이"],
       "relation": "공급사",
-      "linked_stocks": ["005930", "000660", "039030"],
+      "linked_stocks": ["005930", "000660"],
       "search_lang": "en",
       "exclude_keywords": ["price target", "stock forecast"],
       "note": "검사·계측 장비 공급사."
@@ -336,32 +386,10 @@
       "query": "Eaton",
       "aliases": ["Eaton", "이튼"],
       "relation": "경쟁사",
-      "linked_stocks": ["267260"],
+      "linked_stocks": ["267260", "VRT"],
       "search_lang": "en",
       "exclude_keywords": ["price target", "stock forecast"],
-      "note": "배전·전력관리 경쟁사."
-    },
-    {
-      "id": "samsung_elec",
-      "name": "삼성전자",
-      "query": "삼성전자",
-      "aliases": ["삼성전자"],
-      "relation": "고객사",
-      "linked_stocks": ["222800", "077500", "042700", "403870", "357780", "064760"],
-      "search_lang": "ko",
-      "stock_code": "005930",
-      "note": "소부장·부품사의 최대 고객사. 삼성전자 뉴스는 관심 종목 시사점 중심으로 분석."
-    },
-    {
-      "id": "sk_hynix",
-      "name": "SK하이닉스",
-      "query": "SK하이닉스",
-      "aliases": ["SK하이닉스", "하이닉스"],
-      "relation": "고객사",
-      "linked_stocks": ["222800", "077500", "240810", "403870", "042700", "064760"],
-      "search_lang": "ko",
-      "stock_code": "000660",
-      "note": "HBM·D램 증설 발주처. 소부장 수주에 직결."
+      "note": "배전·전력관리 경쟁사. 데이터센터 전력·냉각 설비에서는 버티브와도 경쟁."
     },
     {
       "id": "daeduck",
